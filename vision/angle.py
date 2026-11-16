@@ -140,7 +140,7 @@ def trunk_angle_from_keypoints(
         p_nose = nose or head
         if p_nose is not None:
             nose_offset = abs(p_nose[0] - mid_sh_x) / w_sh
-            if nose_offset < 0.20 and dy_sh < 0.35:
+            if nose_offset < 0.35 and dy_sh < 0.35:
                 is_front_view = True
 
     # Compute base angle depending on view:

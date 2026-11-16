@@ -263,6 +263,33 @@ def test_oblique_slouch_reading_not_flagged_as_lateral_lean():
     assert raw_label == "slouching"
 
 
+def test_front_view_severe_hunching_detected_as_slouch():
+    """Verify that severe forward hunching in front view is correctly classified as slouching."""
+    from angle import trunk_angle_from_keypoints, is_lateral_lean
+    from classifier import PostureClassifier
+
+    # Frontal desk view where student hunches severely forward with rounded shoulders
+    # 2D vertical spine angle looks small (6-12°), but foreshortening detects the hunch (>25°)
+    front_hunched = {
+        "nose": (514.2, 123.8),
+        "right_ear": (464.5, 82.6),
+        "left_shoulder": (559.4, 131.0),
+        "right_shoulder": (389.6, 160.3),
+        "left_hip": (592.6, 414.5),
+        "right_hip": (483.3, 447.3),
+    }
+    angle = trunk_angle_from_keypoints(front_hunched)
+    assert angle is not None
+    assert angle >= 25.0, f"Expected >= 25.0, got {angle}"
+
+    is_lateral = is_lateral_lean(front_hunched)
+    assert not is_lateral, "Frontal hunch should not be flagged as lateral lean"
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=25.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=is_lateral)
+    assert raw_label == "slouching"
+
+
 def test_dynamic_seat_assignment_multiple_people():
     from seat_assignment import assign_seats_dynamically
     from pose_estimator import Pose
