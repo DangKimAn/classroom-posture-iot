@@ -94,6 +94,56 @@ def test_trunk_angle_fallback_when_hips_are_missing():
     assert round(angle, 1) == 0.0
 
 
+def test_trunk_angle_side_view_single_shoulder():
+    from angle import trunk_angle_from_keypoints
+
+    # Seated in side view: left side is occluded behind body
+    keypoints = {
+        "nose": None,
+        "left_shoulder": None,
+        "right_shoulder": (330.0, 260.0),
+        "left_hip": None,
+        "right_hip": (330.0, 410.0), # Straight vertical side profile
+    }
+    angle = trunk_angle_from_keypoints(keypoints)
+    assert angle is not None
+    assert round(angle, 1) == 0.0
+
+    # Side view: leaning forward 45 degrees
+    keypoints["right_shoulder"] = (480.0, 260.0)
+    angle_tilted = trunk_angle_from_keypoints(keypoints)
+    assert angle_tilted is not None
+    assert round(angle_tilted, 1) == 45.0
+
+
+def test_trunk_angle_front_view_slouch_foreshortening():
+    from angle import trunk_angle_from_keypoints
+
+    # Front view: shoulder width = 100, upright torso height = 140 (ratio 1.4 >= 1.30)
+    upright = {
+        "nose": (400.0, 220.0),
+        "left_shoulder": (450.0, 270.0),
+        "right_shoulder": (350.0, 270.0),
+        "left_hip": (450.0, 410.0),
+        "right_hip": (350.0, 410.0),
+    }
+    angle_upright = trunk_angle_from_keypoints(upright)
+    assert angle_upright is not None
+    assert angle_upright < 15.0
+
+    # Front view: torso compressed due to forward hunching (ratio = 105 / 100 = 1.05)
+    slouch = {
+        "nose": (400.0, 240.0),
+        "left_shoulder": (450.0, 270.0),
+        "right_shoulder": (350.0, 270.0),
+        "left_hip": (450.0, 375.0),
+        "right_hip": (350.0, 375.0),
+    }
+    angle_slouch = trunk_angle_from_keypoints(slouch)
+    assert angle_slouch is not None
+    assert angle_slouch >= 25.0
+
+
 def test_video_capture_stream_direct_http():
     import sys
     import threading

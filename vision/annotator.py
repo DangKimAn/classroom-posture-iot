@@ -100,18 +100,18 @@ def draw_annotations(
                 cv2.circle(frame, (int(pt[0]), int(pt[1])), 4, (255, 255, 255), -1, cv2.LINE_AA)
                 cv2.circle(frame, (int(pt[0]), int(pt[1])), 2, color, -1, cv2.LINE_AA)
 
-        # Draw trunk vector (Mid-Shoulder to Mid-Hip)
-        mid_shoulder = midpoint(keypoints.get("left_shoulder"), keypoints.get("right_shoulder"))
-        mid_hip = midpoint(keypoints.get("left_hip"), keypoints.get("right_hip"))
-        if mid_shoulder is not None and mid_hip is not None:
-            p_sh = (int(mid_shoulder[0]), int(mid_shoulder[1]))
-            p_hp = (int(mid_hip[0]), int(mid_hip[1]))
+        # Draw trunk vector (Mid-Shoulder or visible shoulder to Mid-Hip or visible hip)
+        sh_pt = midpoint(keypoints.get("left_shoulder"), keypoints.get("right_shoulder")) or keypoints.get("right_shoulder") or keypoints.get("left_shoulder")
+        hip_pt = midpoint(keypoints.get("left_hip"), keypoints.get("right_hip")) or keypoints.get("right_hip") or keypoints.get("left_hip")
+        if sh_pt is not None and hip_pt is not None:
+            p_sh = (int(sh_pt[0]), int(sh_pt[1]))
+            p_hp = (int(hip_pt[0]), int(hip_pt[1]))
             cv2.line(frame, p_sh, p_hp, (255, 220, 50), 3, cv2.LINE_AA)
             cv2.circle(frame, p_sh, 5, (255, 220, 50), -1, cv2.LINE_AA)
             cv2.circle(frame, p_hp, 5, (255, 220, 50), -1, cv2.LINE_AA)
 
-        # Position for posture badge text (prefer nose, then mid-shoulder)
-        anchor = keypoints.get("nose") or mid_shoulder
+        # Position for posture badge text (prefer nose, then shoulder, then hip)
+        anchor = keypoints.get("nose") or sh_pt or hip_pt
         if anchor is not None:
             tx = int(anchor[0]) - 40
             ty = max(20, int(anchor[1]) - 16)
