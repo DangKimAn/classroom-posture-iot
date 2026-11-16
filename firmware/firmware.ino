@@ -104,9 +104,9 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             _jpg_buf_len = fb->len;
             _jpg_buf     = fb->buf;
         } else {
-            // Software JPEG: Quality 20 for ultra-fast, lightweight compression (~3-4 KB per frame)
-            // Low bandwidth, high FPS, while keeping human posture keypoints fully detectable for YOLOv8
-            bool ok = frame2jpg(fb, 20, &_jpg_buf, &_jpg_buf_len);
+            // Software JPEG: Quality 14 for lightweight VGA compression (~8-10 KB per frame)
+            // Wide-angle full FOV, low bandwidth, sharp keypoint edges for YOLOv8
+            bool ok = frame2jpg(fb, 14, &_jpg_buf, &_jpg_buf_len);
             esp_camera_fb_return(fb);
             fb = NULL;
             if (!ok) {
@@ -185,7 +185,7 @@ static esp_err_t status_handler(httpd_req_t *req) {
         "\"uptime_sec\":%lu"
         "}",
         WiFi.localIP().toString().c_str(),
-        "320x240",
+        "640x480",
         WiFi.RSSI(),
         current_fps,
         g_raw_hardware_fps,
@@ -226,7 +226,7 @@ static esp_err_t index_handler(httpd_req_t *req) {
         "<div class='viewport'><img src='/stream' alt='Live Video Stream'></div>"
         "<div class='footer'>"
         "<span class='badge'>Stream: <b>ONLINE</b></span>"
-        "<span class='badge'>Resolution: <b>320x240 (Scaled)</b></span>"
+        "<span class='badge'>Resolution: <b>640x480 (Wide FOV)</b></span>"
         "<span class='badge'>Paced FPS: <b>10.0 FPS</b></span>"
         "<span class='badge'>Raw JSON: <a href='/status' style='color:#64b5f6'>/status</a></span>"
         "</div></div></body></html>";
@@ -402,17 +402,19 @@ bool initCamera() {
         }
         g_use_software_jpeg = false;
     } else {
-        // Non-JPEG Sensor (GC2145, OV7670, etc.) — High-Speed Streaming Mode
+        // Non-JPEG Sensor (GC2145, OV7670, etc.) — Wide Full-FOV Mode
+        // FRAMESIZE_VGA (640x480) enables full-sensor binning for wide-angle FOV (captures full body at 3m)
+        // Software JPEG compression at quality 14 produces lightweight ~8-10 KB frames
         // Double-buffer in PSRAM overlaps sensor capture with network transmission
         config.pixel_format = PIXFORMAT_RGB565;
-        config.xclk_freq_hz = 10000000;          // 10MHz rock-solid sensor clock (zero VSYNC drops)
-        config.frame_size   = FRAMESIZE_QVGA;    // 320x240 (Fast software JPEG encoding ~40ms)
-        config.jpeg_quality = 20;                // Lightweight JPEG (~3-4 KB per frame)
+        config.xclk_freq_hz = 12000000;          // 12MHz optimal GC2145 clock
+        config.frame_size   = FRAMESIZE_VGA;     // 640x480 wide-angle full view
+        config.jpeg_quality = 14;                // Lightweight JPEG (~8-10 KB per frame)
         config.fb_count     = 2;                 // Double buffer in PSRAM
         config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
         config.grab_mode    = CAMERA_GRAB_LATEST;
         g_use_software_jpeg = true;
-        Serial.println("[CAM] Mode: High-Speed Software JPEG QVGA 320x240 @ 10MHz (Target: 8-12 FPS)");
+        Serial.println("[CAM] Mode: Wide Full-FOV Software JPEG VGA 640x480 @ 12MHz (Target: 8-10 FPS)");
     }
 
     err = esp_camera_init(&config);
