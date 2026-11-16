@@ -105,15 +105,18 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             jpg_allocated = true;
         }
 
-        // Send Boundary + Header in one single chunk to cut TCP socket overhead
-        size_t hlen = snprintf(part_buf, sizeof(part_buf),
-                              "\r\n--" PART_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
-                              _jpg_buf_len);
+        // 1. Send Part Header with content length
+        size_t hlen = snprintf(part_buf, sizeof(part_buf), _STREAM_PART, _jpg_buf_len);
         res = httpd_resp_send_chunk(req, part_buf, hlen);
 
-        // Send JPEG image data
+        // 2. Send JPEG image payload
         if (res == ESP_OK) {
             res = httpd_resp_send_chunk(req, (const char *)_jpg_buf, _jpg_buf_len);
+        }
+
+        // 3. Send multipart boundary delimiter immediately to finalize frame delivery
+        if (res == ESP_OK) {
+            res = httpd_resp_send_chunk(req, _STREAM_BOUNDARY, strlen(_STREAM_BOUNDARY));
         }
 
         if (jpg_allocated) {
@@ -235,6 +238,8 @@ void startCameraServer() {
     config.server_port = 80;
     config.ctrl_port = 32768;
     config.max_open_sockets = 4;
+    config.stack_size = 8192;           // 8KB stack for camera task to prevent stack starvation during frame2jpg
+    config.lru_purge_enable = true;     // Auto-purge stale connections if client reconnects quickly
 
     httpd_uri_t index_uri = {
         .uri       = "/",
