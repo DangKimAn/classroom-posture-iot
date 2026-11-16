@@ -73,7 +73,7 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     res = httpd_resp_set_type(req, _STREAM_CONTENT_TYPE);
     if (res != ESP_OK) return res;
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    httpd_resp_set_hdr(req, "X-Framerate", "15");
+    httpd_resp_set_hdr(req, "X-Framerate", "20");
 
     Serial.println("[HTTP] Client connected to /stream");
     digitalWrite(LED_BUILTIN_PIN, LOW);
@@ -104,9 +104,9 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             _jpg_buf_len = fb->len;
             _jpg_buf     = fb->buf;
         } else {
-            // Software JPEG: Quality 14 for lightweight VGA compression (~8-10 KB per frame)
-            // Wide-angle full FOV, low bandwidth, sharp keypoint edges for YOLOv8
-            bool ok = frame2jpg(fb, 14, &_jpg_buf, &_jpg_buf_len);
+            // Software JPEG: Quality 9 for ultra-lightweight, high-speed VGA compression (~4-6 KB per frame)
+            // Wide-angle full FOV, minimum Wi-Fi latency, keypoints fully detectable for YOLOv8
+            bool ok = frame2jpg(fb, 9, &_jpg_buf, &_jpg_buf_len);
             esp_camera_fb_return(fb);
             fb = NULL;
             if (!ok) {
@@ -148,8 +148,8 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             last_fps_calc_time = now;
         }
 
-        // Yield CPU to FreeRTOS lwIP TCP/IP stack to flush Wi-Fi packets
-        vTaskDelay(pdMS_TO_TICKS(10));
+        // Ultra-low 2ms yield to FreeRTOS lwIP TCP/IP stack to maximize throughput
+        vTaskDelay(pdMS_TO_TICKS(2));
     }
 
     g_is_client_connected = false;
@@ -402,19 +402,20 @@ bool initCamera() {
         }
         g_use_software_jpeg = false;
     } else {
-        // Non-JPEG Sensor (GC2145, OV7670, etc.) — Wide Full-FOV Mode
+        // Non-JPEG Sensor (GC2145, OV7670, etc.) — Wide Full-FOV Max FPS Mode
         // FRAMESIZE_VGA (640x480) enables full-sensor binning for wide-angle FOV (captures full body at 3m)
-        // Software JPEG compression at quality 14 produces lightweight ~8-10 KB frames
+        // 16MHz XCLK boosts sensor readout speed by 33%
+        // Ultra-lightweight JPEG quality 9 produces ~4-6 KB frames with minimal CPU DCT time
         // Double-buffer in PSRAM overlaps sensor capture with network transmission
         config.pixel_format = PIXFORMAT_RGB565;
-        config.xclk_freq_hz = 12000000;          // 12MHz optimal GC2145 clock
+        config.xclk_freq_hz = 16000000;          // 16MHz high-speed sensor clock
         config.frame_size   = FRAMESIZE_VGA;     // 640x480 wide-angle full view
-        config.jpeg_quality = 14;                // Lightweight JPEG (~8-10 KB per frame)
+        config.jpeg_quality = 9;                 // Ultra-lightweight JPEG (~4-6 KB per frame)
         config.fb_count     = 2;                 // Double buffer in PSRAM
         config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
         config.grab_mode    = CAMERA_GRAB_LATEST;
         g_use_software_jpeg = true;
-        Serial.println("[CAM] Mode: Wide Full-FOV Software JPEG VGA 640x480 @ 12MHz (Target: 8-10 FPS)");
+        Serial.println("[CAM] Mode: Max FPS Ultra-Light Software JPEG VGA 640x480 @ 16MHz (Target: 12-16 FPS)");
     }
 
     err = esp_camera_init(&config);
