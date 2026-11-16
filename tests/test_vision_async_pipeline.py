@@ -290,6 +290,32 @@ def test_front_view_severe_hunching_detected_as_slouch():
     assert raw_label == "slouching"
 
 
+def test_foreshortening_evaluated_whenever_full_torso_visible_even_with_turned_head():
+    """Verify that whenever both shoulders and hips are visible with level shoulders (dy_sh < 0.35),
+    torso foreshortening (H_torso / W_shoulder) is always evaluated regardless of head turn."""
+    from angle import trunk_angle_from_keypoints, is_lateral_lean
+    from classifier import PostureClassifier
+
+    # Full torso visible, head turned far to the side (nose_offset > 0.50), but torso compressed (hunching)
+    hunched_turned_head = {
+        "nose": (200.0, 100.0),            # Head turned away
+        "left_shoulder": (450.0, 150.0),
+        "right_shoulder": (350.0, 150.0),   # W_shoulder = 100
+        "left_hip": (450.0, 220.0),        # H_torso = 70 (ratio = 0.70 << 1.05)
+        "right_hip": (350.0, 220.0),
+    }
+    angle = trunk_angle_from_keypoints(hunched_turned_head)
+    assert angle is not None
+    assert angle >= 25.0, f"Expected >= 25.0 from foreshortening, got {angle}"
+
+    is_lateral = is_lateral_lean(hunched_turned_head)
+    assert not is_lateral
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=25.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=is_lateral)
+    assert raw_label == "slouching"
+
+
 def test_dynamic_seat_assignment_multiple_people():
     from seat_assignment import assign_seats_dynamically
     from pose_estimator import Pose

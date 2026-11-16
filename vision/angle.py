@@ -130,13 +130,13 @@ def trunk_angle_from_keypoints(
     # Determine view type:
     # 1. Side view: only one shoulder visible, or shoulder width in 2D is minimal
     w_sh = math.hypot(p_sh_r[0] - p_sh_l[0], p_sh_r[1] - p_sh_l[1]) if (p_sh_l and p_sh_r) else 0.0
+    dy_sh = (abs(p_sh_r[1] - p_sh_l[1]) / w_sh) if (p_sh_l and p_sh_r and w_sh > 1e-3) else 0.0
     is_side_view = (p_sh_l is None or p_sh_r is None or w_sh < 25.0)
 
     # 2. Front view: both shoulders visible, shoulder line relatively level, head centered
     is_front_view = False
     if not is_side_view and p_sh_l is not None and p_sh_r is not None:
         mid_sh_x = (p_sh_l[0] + p_sh_r[0]) / 2.0
-        dy_sh = abs(p_sh_r[1] - p_sh_l[1]) / w_sh
         p_nose = nose or head
         if p_nose is not None:
             nose_offset = abs(p_nose[0] - mid_sh_x) / w_sh
@@ -163,9 +163,14 @@ def trunk_angle_from_keypoints(
     if base_angle is None:
         return None
 
-    # Forward slouch via foreshortening & head drop in front view
+    # Forward slouch via foreshortening & head drop in front view or when torso is fully visible
     forward_angle = 0.0
-    if is_front_view and p_sh_l is not None and p_sh_r is not None and w_sh > 1e-3:
+    has_full_torso = (
+        p_sh_l is not None and p_sh_r is not None and
+        p_hip_l is not None and p_hip_r is not None and
+        dy_sh < 0.35 and w_sh > 1e-3
+    )
+    if (is_front_view or has_full_torso) and p_sh_l is not None and p_sh_r is not None and w_sh > 1e-3:
         forward_angle = estimate_forward_slouch_angle(
             sh_left=p_sh_l,
             sh_right=p_sh_r,
