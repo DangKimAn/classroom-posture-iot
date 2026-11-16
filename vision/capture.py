@@ -35,7 +35,7 @@ class VideoCaptureStream:
         )
         self.threaded = self._is_http if threaded is None else threaded
         self._capture: Any | None = None
-        self._http_response: Any | None = None
+        self._http_socket: socket.socket | None = None
         self._latest_frame: Any | None = None
         self._last_frame_time: float = 0.0
         self._condition = threading.Condition()
@@ -46,15 +46,36 @@ class VideoCaptureStream:
         self._thread: threading.Thread | None = None
 
     def _connect_http(self) -> bool:
-        """Open an HTTP/HTTPS MJPEG stream via urllib."""
+        """Open an HTTP/HTTPS MJPEG stream via direct TCP socket."""
         self.close()
         try:
-            req = urllib.request.Request(
-                str(self.source),
-                headers={"User-Agent": "PostureMonitor/1.0", "Accept": "*/*"},
+            import urllib.parse
+            url = str(self.source)
+            parsed = urllib.parse.urlsplit(url)
+            host = parsed.hostname or "127.0.0.1"
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            path = parsed.path or "/"
+            if not path:
+                path = "/"
+            if parsed.query:
+                path += "?" + parsed.query
+
+            sock = socket.create_connection((host, port), timeout=5.0)
+            if parsed.scheme == "https":
+                import ssl
+                ctx = ssl.create_default_context()
+                sock = ctx.wrap_socket(sock, server_hostname=host)
+
+            req = (
+                f"GET {path} HTTP/1.0\r\n"
+                f"Host: {host}:{port}\r\n"
+                f"User-Agent: PostureAI-Vision/1.0\r\n"
+                f"Accept: multipart/x-mixed-replace, image/jpeg, */*\r\n"
+                f"Connection: close\r\n\r\n"
             )
-            resp = urllib.request.urlopen(req, timeout=10.0)
-            self._http_response = resp
+            sock.sendall(req.encode("ascii"))
+            sock.settimeout(4.0)
+            self._http_socket = sock
             LOGGER.info("Connected to HTTP video stream: %s", self.source)
             self._running = True
             if self.threaded:
@@ -67,7 +88,7 @@ class VideoCaptureStream:
             return False
 
     def _worker_http(self) -> None:
-        """Background thread reading JPEG frames from HTTP MJPEG stream without FFmpeg."""
+        """Background thread reading JPEG frames from HTTP stream via direct socket."""
         try:
             import cv2
             import numpy as np
@@ -75,27 +96,27 @@ class VideoCaptureStream:
             LOGGER.error("cv2 and numpy required for decoding HTTP MJPEG stream")
             return
 
-        stream_bytes = b""
-        resp = self._http_response
-        while self._running and resp is not None:
+        sock = self._http_socket
+        buf = bytearray()
+        while self._running and sock is not None:
             try:
-                chunk = resp.read(4096)
+                chunk = sock.recv(8192)
                 if not chunk:
-                    time.sleep(0.01)
-                    continue
-                stream_bytes += chunk
+                    LOGGER.debug("HTTP stream socket closed by peer")
+                    break
+                buf += chunk
                 while True:
-                    a = stream_bytes.find(b"\xff\xd8")
+                    a = buf.find(b"\xff\xd8")
                     if a == -1:
-                        stream_bytes = stream_bytes[-1:]
+                        buf = buf[-1:]
                         break
                     if a > 0:
-                        stream_bytes = stream_bytes[a:]
-                    b = stream_bytes.find(b"\xff\xd9")
+                        buf = buf[a:]
+                    b = buf.find(b"\xff\xd9")
                     if b == -1:
                         break
-                    jpg_bytes = stream_bytes[: b + 2]
-                    stream_bytes = stream_bytes[b + 2 :]
+                    jpg_bytes = buf[: b + 2]
+                    buf = buf[b + 2 :]
                     frame = cv2.imdecode(
                         np.frombuffer(jpg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR
                     )
@@ -106,17 +127,16 @@ class VideoCaptureStream:
                             self._frame_id += 1
                             self._last_frame_time = now
                             self._condition.notify_all()
-            except (TimeoutError, socket.timeout) as exc:
+            except (socket.timeout, TimeoutError):
                 now = time.time()
                 with self._condition:
                     last_time = self._last_frame_time
-                if last_time > 0 and (now - last_time > 15.0):
-                    LOGGER.debug("HTTP stream read timed out (>15s): %s", exc)
+                if last_time > 0 and (now - last_time > 8.0):
+                    LOGGER.debug("HTTP stream socket timed out (>8s without frame)")
                     break
                 continue
             except Exception as exc:
-                LOGGER.debug("HTTP stream read error: %s", exc)
-                time.sleep(0.05)
+                LOGGER.debug("HTTP stream socket error: %s", exc)
                 break
 
         with self._condition:
@@ -158,15 +178,23 @@ class VideoCaptureStream:
 
             if self.threaded:
                 with self._condition:
-                    # If background worker hasn't produced a fresh frame yet, wait up to 1.0s
+                    # If worker thread died or disconnected, reconnect immediately
+                    if self._thread is None or not self._thread.is_alive():
+                        LOGGER.warning("Video stream worker disconnected; reconnecting")
+                        self.close()
+                        if self._connect_http():
+                            time.sleep(0.05)
+                        return None
+
+                    # If background worker hasn't produced a fresh frame yet, wait up to 0.8s
                     if self._latest_frame is None or self._frame_id == self._last_read_id:
-                        self._condition.wait(timeout=1.0)
+                        self._condition.wait(timeout=0.8)
 
                     now = time.time()
                     last_time = self._last_frame_time
-                    # If worker hasn't received any frame for > 15.0s, reconnect
-                    if last_time > 0 and (now - last_time > 15.0):
-                        LOGGER.warning("Video stream stale for >15s; reconnecting")
+                    # If worker hasn't received any frame for > 8.0s, reconnect
+                    if last_time > 0 and (now - last_time > 8.0):
+                        LOGGER.warning("Video stream stale for >8s; reconnecting")
                         self.close()
                         if self._connect_http():
                             time.sleep(0.05)
@@ -220,15 +248,19 @@ class VideoCaptureStream:
         self._running = False
         with self._condition:
             self._condition.notify_all()
+        if self._http_socket is not None:
+            try:
+                self._http_socket.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                self._http_socket.close()
+            except Exception:
+                pass
+            self._http_socket = None
         if self._thread is not None:
             self._thread.join(timeout=0.5)
             self._thread = None
-        if self._http_response is not None:
-            try:
-                self._http_response.close()
-            except Exception:
-                pass
-            self._http_response = None
         if self._capture is not None:
             self._capture.release()
             self._capture = None
