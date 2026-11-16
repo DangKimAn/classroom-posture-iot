@@ -10,5 +10,10 @@ classifier:
 publisher:
   interval_seconds: 1.0
   publish_on_change: true
-seat_regions: []
+seat_regions:
+  - seat_id: "S01"
+    left: 0
+    top: 0
+    right: 1280
+    bottom: 720
 
