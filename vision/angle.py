@@ -44,7 +44,7 @@ def estimate_forward_slouch_angle(
     hip_left: Sequence[float] | None = None,
     hip_right: Sequence[float] | None = None,
     head_point: Sequence[float] | None = None,
-    nominal_trunk_ratio: float = 1.30,
+    nominal_trunk_ratio: float = 1.15,
     nominal_head_ratio: float = 0.45,
 ) -> float:
     """
@@ -97,9 +97,9 @@ def trunk_angle_from_keypoints(keypoints: Mapping[str, Sequence[float] | None]) 
 
     Supports:
     1. Front View: Uses both shoulders and hips, combining upper neck flexion and torso foreshortening.
-    2. Oblique / 3/4 View: Robust to rotated viewpoints using cervical & spine vector projections.
+    2. Oblique / 3/4 View: True 2D spine vector from mid-shoulder to mid-hip; avoids perspective distortion.
     3. Side View: When seated sideways and one shoulder/hip is occluded, measures spine/neck inclination.
-    4. Desk Occlusion Fallback (D-02): If hips are blocked by desk, combines neck tilt & head drop.
+    4. Desk Occlusion Fallback (D-02): If hips are blocked by desk, uses cervical/neck vector as fallback.
     """
     sh_l = keypoints.get("left_shoulder")
     sh_r = keypoints.get("right_shoulder")
@@ -110,55 +110,76 @@ def trunk_angle_from_keypoints(keypoints: Mapping[str, Sequence[float] | None]) 
     nose = _as_point(keypoints.get("nose"))
     head = ear_mid or nose
 
-    # In front view: both points exist -> midpoint.
-    # In side view: one point is occluded -> use the visible point.
-    shoulders = midpoint(sh_l, sh_r) or _as_point(sh_r) or _as_point(sh_l)
-    hips = midpoint(hip_l, hip_r) or _as_point(hip_r) or _as_point(hip_l)
+    p_sh_l, p_sh_r = _as_point(sh_l), _as_point(sh_r)
+    p_hip_l, p_hip_r = _as_point(hip_l), _as_point(hip_r)
 
-    angles: list[float] = []
+    shoulders = midpoint(sh_l, sh_r) or p_sh_r or p_sh_l
+    hips = midpoint(hip_l, hip_r) or p_hip_r or p_hip_l
 
-    # 1. Torso vector (shoulders to hips)
-    if shoulders is not None and hips is not None:
-        a_trunk = calculate_angle_vertical(shoulders, hips)
-        if a_trunk is not None:
-            angles.append(a_trunk)
-
-    # 2. Upper back / Cervical vector (head to shoulders)
-    # Essential for detecting neck slouch and forward head craning over desk
-    if head is not None and shoulders is not None:
-        a_neck = calculate_angle_vertical(head, shoulders)
-        if a_neck is not None:
-            angles.append(a_neck)
-
-    if not angles:
+    if shoulders is None:
         return None
 
-    base_angle = max(angles)
+    # Base 2D spine vector angle
+    a_trunk = calculate_angle_vertical(shoulders, hips) if hips is not None else None
+    a_neck = calculate_angle_vertical(head, shoulders) if head is not None else None
 
-    # 3. Forward slouch estimation via 2D foreshortening in front & 3/4 views
+    # Determine view type:
+    # 1. Side view: only one shoulder visible, or shoulder width in 2D is minimal
+    w_sh = math.hypot(p_sh_r[0] - p_sh_l[0], p_sh_r[1] - p_sh_l[1]) if (p_sh_l and p_sh_r) else 0.0
+    is_side_view = (p_sh_l is None or p_sh_r is None or w_sh < 25.0)
+
+    # 2. Front view: both shoulders visible, shoulder line relatively level, head centered
+    is_front_view = False
+    if not is_side_view and p_sh_l is not None and p_sh_r is not None:
+        mid_sh_x = (p_sh_l[0] + p_sh_r[0]) / 2.0
+        dy_sh = abs(p_sh_r[1] - p_sh_l[1]) / w_sh
+        p_nose = nose or head
+        if p_nose is not None:
+            nose_offset = abs(p_nose[0] - mid_sh_x) / w_sh
+            if nose_offset < 0.20 and dy_sh < 0.35:
+                is_front_view = True
+
+    # Compute base angle depending on view:
+    if is_side_view:
+        # In side view, both trunk and neck flexion project directly to image plane
+        cands = [a for a in (a_trunk, a_neck) if a is not None]
+        base_angle = max(cands) if cands else None
+    elif is_front_view:
+        # In front view, lateral tilt is detected by shoulders-to-hips or head-to-shoulders
+        base_angle = a_trunk if a_trunk is not None else a_neck
+    else:
+        # Oblique / 3/4 view:
+        # Primary is spine (shoulders to hips) if hips are visible.
+        # Fallback to neck only if hips are missing (Decision D-02).
+        if a_trunk is not None:
+            base_angle = a_trunk
+        else:
+            base_angle = a_neck
+
+    if base_angle is None:
+        return None
+
+    # Forward slouch via foreshortening & head drop in front view
     forward_angle = 0.0
-    if sh_l is not None and sh_r is not None:
+    if is_front_view and p_sh_l is not None and p_sh_r is not None and w_sh > 1e-3:
         forward_angle = estimate_forward_slouch_angle(
-            sh_left=sh_l,
-            sh_right=sh_r,
+            sh_left=p_sh_l,
+            sh_right=p_sh_r,
             hip_left=hip_l,
             hip_right=hip_r,
-            head_point=head,
-            nominal_trunk_ratio=1.30,
-            nominal_head_ratio=0.50,
+            head_point=head or nose,
+            nominal_trunk_ratio=1.15,
+            nominal_head_ratio=0.45,
         )
 
-    # 4. Head pitch detection (nose dropping relative to ears when looking down at desk)
+    # Head pitch detection in front view
     pitch_angle = 0.0
-    if nose is not None and ear_any is not None and sh_l is not None and sh_r is not None:
-        p_sh_l, p_sh_r = _as_point(sh_l), _as_point(sh_r)
-        if p_sh_l and p_sh_r:
-            w_shoulder = math.hypot(p_sh_r[0] - p_sh_l[0], p_sh_r[1] - p_sh_l[1])
-            if w_shoulder > 1e-3:
-                dy_nose = nose[1] - ear_any[1]
-                pitch_ratio = dy_nose / w_shoulder
-                if pitch_ratio > 0.12:
-                    pitch_angle = min(50.0, (pitch_ratio - 0.12) * 120.0)
+    if is_front_view and nose is not None and ear_any is not None and p_sh_l is not None and p_sh_r is not None:
+        if w_sh > 1e-3:
+            dy_nose = nose[1] - ear_any[1]
+            pitch_ratio = dy_nose / w_sh
+            if pitch_ratio > 0.12:
+                pitch_angle = min(50.0, (pitch_ratio - 0.12) * 120.0)
 
     return max(base_angle, forward_angle, pitch_angle)
 

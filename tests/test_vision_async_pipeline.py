@@ -178,6 +178,61 @@ def test_is_lateral_lean_detection():
     assert is_lateral_lean(lateral_lean)
 
 
+def test_oblique_view_upright_avoids_false_slouch():
+    """Verify that an upright student viewed from an oblique/3/4 angle is not falsely flagged as slouching."""
+    from angle import trunk_angle_from_keypoints, is_lateral_lean
+    from classifier import PostureClassifier
+
+    # Keypoints extracted from real oblique classroom setup
+    oblique_upright = {
+        "nose": (499.7, 262.7),
+        "left_eye": (503.5, 255.0),
+        "right_eye": (490.9, 255.1),
+        "right_ear": (470.9, 257.8),
+        "left_shoulder": (510.6, 303.0),
+        "right_shoulder": (453.5, 303.9),
+        "left_hip": (508.9, 417.9),
+        "right_hip": (470.8, 420.0),
+    }
+    angle = trunk_angle_from_keypoints(oblique_upright)
+    assert angle is not None
+    assert angle <= 15.0, f"Expected <= 15.0, got {angle}"
+
+    is_lateral = is_lateral_lean(oblique_upright)
+    assert not is_lateral
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=is_lateral)
+    assert raw_label == "upright"
+
+
+def test_front_view_slouch_with_straight_face():
+    """Verify that forward slouching in front view with straight face is reliably detected."""
+    from angle import trunk_angle_from_keypoints, is_lateral_lean
+    from classifier import PostureClassifier
+
+    # Front view where face looks straight at camera (nose/ears level) but torso & neck are hunched
+    front_slouch = {
+        "nose": (100.0, 75.0),
+        "left_ear": (120.0, 73.0),
+        "right_ear": (80.0, 73.0),
+        "left_shoulder": (150.0, 110.0),
+        "right_shoulder": (50.0, 110.0),
+        "left_hip": (145.0, 205.0),
+        "right_hip": (55.0, 205.0),
+    }
+    angle = trunk_angle_from_keypoints(front_slouch)
+    assert angle is not None
+    assert angle >= 25.0, f"Expected >= 25.0, got {angle}"
+
+    is_lateral = is_lateral_lean(front_slouch)
+    assert not is_lateral
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=is_lateral)
+    assert raw_label == "slouching"
+
+
 def test_video_capture_stream_direct_http():
     import sys
     import threading
