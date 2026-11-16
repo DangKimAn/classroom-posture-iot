@@ -148,8 +148,8 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             last_fps_calc_time = now;
         }
 
-        // Ultra-low 2ms yield to FreeRTOS lwIP TCP/IP stack to maximize throughput
-        vTaskDelay(pdMS_TO_TICKS(2));
+        // Yield at least 1 FreeRTOS tick (10ms) to lwIP and Wi-Fi stack to prevent network starvation
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 
     g_is_client_connected = false;
@@ -408,14 +408,14 @@ bool initCamera() {
         // Ultra-lightweight JPEG quality 9 produces ~4-6 KB frames with minimal CPU DCT time
         // Double-buffer in PSRAM overlaps sensor capture with network transmission
         config.pixel_format = PIXFORMAT_RGB565;
-        config.xclk_freq_hz = 16000000;          // 16MHz high-speed sensor clock
+        config.xclk_freq_hz = 12000000;          // 12MHz stable sensor clock for GC2145/OV7670
         config.frame_size   = FRAMESIZE_VGA;     // 640x480 wide-angle full view
         config.jpeg_quality = 9;                 // Ultra-lightweight JPEG (~4-6 KB per frame)
         config.fb_count     = 2;                 // Double buffer in PSRAM
         config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
         config.grab_mode    = CAMERA_GRAB_LATEST;
         g_use_software_jpeg = true;
-        Serial.println("[CAM] Mode: Max FPS Ultra-Light Software JPEG VGA 640x480 @ 16MHz (Target: 12-16 FPS)");
+        Serial.println("[CAM] Mode: Max FPS Ultra-Light Software JPEG VGA 640x480 @ 12MHz");
     }
 
     err = esp_camera_init(&config);

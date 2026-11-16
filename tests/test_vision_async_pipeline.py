@@ -233,6 +233,57 @@ def test_front_view_slouch_with_straight_face():
     assert raw_label == "slouching"
 
 
+def test_dynamic_seat_assignment_multiple_people():
+    from seat_assignment import assign_seats_dynamically
+    from pose_estimator import Pose
+
+    # 2 people: person A on left (X=150), person B on right (X=450)
+    pose_left = Pose(
+        keypoints={"left_shoulder": (160.0, 100.0), "right_shoulder": (140.0, 100.0)},
+        confidence=0.9,
+    )
+    pose_right = Pose(
+        keypoints={"left_shoulder": (460.0, 100.0), "right_shoulder": (440.0, 100.0)},
+        confidence=0.9,
+    )
+
+    # Regardless of order passed into function, left-to-right sorting assigns S01 to left, S02 to right
+    assigned = assign_seats_dynamically([pose_right, pose_left], mode="auto")
+    assert len(assigned) == 2
+    assert assigned[0][0] == pose_left
+    assert assigned[0][1] == "S01"
+    assert assigned[1][0] == pose_right
+    assert assigned[1][1] == "S02"
+
+
+def test_dynamic_seat_assignment_three_people_sorting():
+    from seat_assignment import assign_seats_dynamically
+    from pose_estimator import Pose
+
+    p1 = Pose(keypoints={"nose": (500.0, 100.0)}, confidence=0.8)
+    p2 = Pose(keypoints={"nose": (100.0, 100.0)}, confidence=0.8)
+    p3 = Pose(keypoints={"nose": (300.0, 100.0)}, confidence=0.8)
+
+    assigned = assign_seats_dynamically([p1, p2, p3], mode="auto")
+    assert [seat_id for _pose, seat_id in assigned] == ["S01", "S02", "S03"]
+    assert assigned[0][0] == p2  # X = 100 -> S01
+    assert assigned[1][0] == p3  # X = 300 -> S02
+    assert assigned[2][0] == p1  # X = 500 -> S03
+
+
+def test_seat_assignment_manual_mode_fallback():
+    from seat_assignment import assign_seats_dynamically
+    from pose_estimator import Pose
+
+    p_in_box = Pose(keypoints={"nose": (100.0, 100.0)}, confidence=0.8)
+    p_outside = Pose(keypoints={"nose": (800.0, 800.0)}, confidence=0.8)
+    regions = [{"seat_id": "S_CUSTOM", "left": 0, "top": 0, "right": 200, "bottom": 200}]
+
+    assigned = assign_seats_dynamically([p_in_box, p_outside], mode="manual", regions=regions)
+    assert assigned[0][1] == "S_CUSTOM"
+    assert assigned[1][1] is None
+
+
 def test_video_capture_stream_direct_http():
     import sys
     import threading

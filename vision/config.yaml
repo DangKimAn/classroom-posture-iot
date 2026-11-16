@@ -13,6 +13,8 @@ publisher:
 display:
   upscale_width: 640
   upscale_height: 480
+seat_assignment:
+  mode: "auto"
 seat_regions:
   - seat_id: "S01"
     left: 0

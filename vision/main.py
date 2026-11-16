@@ -16,7 +16,7 @@ try:  # Package execution: python -m vision.main
     from .classifier import PostureClassifier
     from .mqtt_publisher import MqttPublisher, build_event
     from .pose_estimator import PoseEstimator
-    from .seat_assignment import assign_seat, reference_point
+    from .seat_assignment import assign_seat, assign_seats_dynamically, reference_point
     from .streamer import MjpegStreamer
 except ImportError:  # Direct script execution: python vision/main.py
     from angle import is_lateral_lean, trunk_angle_from_keypoints
@@ -25,7 +25,7 @@ except ImportError:  # Direct script execution: python vision/main.py
     from classifier import PostureClassifier
     from mqtt_publisher import MqttPublisher, build_event
     from pose_estimator import PoseEstimator
-    from seat_assignment import assign_seat, reference_point
+    from seat_assignment import assign_seat, assign_seats_dynamically, reference_point
     from streamer import MjpegStreamer
 
 LOGGER = logging.getLogger(__name__)
@@ -71,6 +71,12 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Invalid vision config: malformed seat region") from error
         if not seat_id or left >= right or top >= bottom:
             raise ValueError("Invalid vision config: invalid seat region bounds")
+    seat_cfg = config.get("seat_assignment", {})
+    if not isinstance(seat_cfg, dict):
+        raise ValueError("Invalid vision config: seat_assignment must be a dict")
+    mode = seat_cfg.get("mode", "auto")
+    if mode not in ("auto", "manual"):
+        raise ValueError("Invalid vision config: seat_assignment.mode must be 'auto' or 'manual'")
     return config
 
 
@@ -86,6 +92,8 @@ def _process_ai_frame(
     model_config = config["model"]
     classifier_config = config["classifier"]
     publisher_config = config["publisher"]
+    seat_cfg = config.get("seat_assignment", {})
+    seat_mode = seat_cfg.get("mode", "auto")
     seat_regions = config.get("seat_regions", [])
 
     try:
@@ -94,9 +102,10 @@ def _process_ai_frame(
         LOGGER.error("Pose inference error: %s", error)
         return []
 
+    assigned_poses = assign_seats_dynamically(poses, mode=seat_mode, regions=seat_regions)
+
     annotated_poses: list[dict[str, Any]] = []
-    for pose in poses:
-        seat_id = assign_seat(reference_point(pose.keypoints), seat_regions)
+    for pose, seat_id in assigned_poses:
         angle = trunk_angle_from_keypoints(pose.keypoints)
         is_lateral = is_lateral_lean(pose.keypoints)
         classifier_key = seat_id or "unassigned"
@@ -119,7 +128,7 @@ def _process_ai_frame(
         })
 
         if seat_id is None:
-            LOGGER.warning("Pose is outside configured seat regions; skipping event")
+            LOGGER.warning("Pose is unassigned to a seat; skipping event")
             continue
 
         previous = last_published.get(seat_id)

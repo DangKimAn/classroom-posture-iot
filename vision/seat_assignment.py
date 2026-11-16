@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 try:  # Supports both ``python vision/main.py`` and ``python -m vision.main``.
     from .angle import midpoint
@@ -37,4 +37,46 @@ def assign_seat(point: tuple[float, float] | None, regions: Sequence[Mapping[str
         if left <= x <= right and top <= y <= bottom:
             return seat_id
     return None
+
+
+def assign_seats_dynamically(
+    poses: Sequence[Any],
+    mode: str = "auto",
+    regions: Sequence[Mapping[str, object]] | None = None,
+) -> list[tuple[Any, str | None]]:
+    """
+    Assign seat IDs to poses dynamically (S01..SN from left to right) or by fixed regions.
+
+    In "auto" mode (default):
+      Filters poses with valid reference points, sorts them left-to-right by X coordinate,
+      and assigns consecutive seat IDs (S01, S02, ..., S0N).
+
+    In "manual" mode:
+      Uses the legacy region bounding box matching against `regions`.
+    """
+    if mode == "manual" and regions:
+        return [(pose, assign_seat(reference_point(pose.keypoints), regions)) for pose in poses]
+
+    # Auto mode: extract valid reference points and sort by X (left to right)
+    valid_with_pts: list[tuple[Any, tuple[float, float]]] = []
+    invalid_poses: list[Any] = []
+    for pose in poses:
+        pt = reference_point(pose.keypoints)
+        if pt is not None:
+            valid_with_pts.append((pose, pt))
+        else:
+            invalid_poses.append(pose)
+
+    # Sort left to right by horizontal coordinate
+    valid_with_pts.sort(key=lambda item: item[1][0])
+
+    assigned: list[tuple[Any, str | None]] = []
+    for idx, (pose, _pt) in enumerate(valid_with_pts, start=1):
+        seat_id = f"S{idx:02d}"
+        assigned.append((pose, seat_id))
+
+    for pose in invalid_poses:
+        assigned.append((pose, None))
+
+    return assigned
 
