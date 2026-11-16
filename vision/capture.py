@@ -135,7 +135,14 @@ class VideoCaptureStream:
                     LOGGER.debug("HTTP stream socket timed out (>8s without frame)")
                     break
                 continue
+            except OSError as exc:
+                if not self._running or getattr(exc, "errno", None) == 9:
+                    break
+                LOGGER.debug("HTTP stream socket error: %s", exc)
+                break
             except Exception as exc:
+                if not self._running:
+                    break
                 LOGGER.debug("HTTP stream socket error: %s", exc)
                 break
 

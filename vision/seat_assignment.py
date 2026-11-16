@@ -11,9 +11,15 @@ except ImportError:  # pragma: no cover - exercised by direct-script execution.
 
 
 def reference_point(keypoints: Mapping[str, Sequence[float] | None]) -> tuple[float, float] | None:
-    """Prefer hip midpoint, then shoulder midpoint, without identifying a person."""
-    return midpoint(keypoints.get("left_hip"), keypoints.get("right_hip")) or midpoint(
-        keypoints.get("left_shoulder"), keypoints.get("right_shoulder")
+    """Prefer hip midpoint, then shoulder midpoint, then visible hip, shoulder, or nose."""
+    return (
+        midpoint(keypoints.get("left_hip"), keypoints.get("right_hip"))
+        or midpoint(keypoints.get("left_shoulder"), keypoints.get("right_shoulder"))
+        or keypoints.get("left_hip")
+        or keypoints.get("right_hip")
+        or keypoints.get("left_shoulder")
+        or keypoints.get("right_shoulder")
+        or keypoints.get("nose")
     )
 
 
