@@ -192,6 +192,21 @@ def is_lateral_lean(keypoints: Mapping[str, Sequence[float] | None], lateral_thr
     """Detect whether posture tilt is predominantly lateral (sideways) rather than forward."""
     sh_l = _as_point(keypoints.get("left_shoulder"))
     sh_r = _as_point(keypoints.get("right_shoulder"))
+    nose = _as_point(keypoints.get("nose"))
+    ear_l = _as_point(keypoints.get("left_ear"))
+    ear_r = _as_point(keypoints.get("right_ear"))
+    ear_any = ear_l or ear_r
+
+    # If the head is pitched down forward (sagittal slouch/flexion), this is forward slouching,
+    # not lateral lean, even if perspective makes the 2D shoulder line appear tilted in oblique view.
+    if nose is not None and ear_any is not None:
+        dy_nose = nose[1] - ear_any[1]
+        facing_dx = nose[0] - ear_any[0]
+        is_oblique_or_side = (ear_l is None or ear_r is None or abs(facing_dx) > 20.0)
+        # When bowing head down to read/write in oblique view, nose drops significantly below ear (>15px)
+        if is_oblique_or_side and dy_nose > 15.0:
+            return False
+
     if sh_l is not None and sh_r is not None:
         dx = abs(sh_r[0] - sh_l[0])
         dy = abs(sh_r[1] - sh_l[1])

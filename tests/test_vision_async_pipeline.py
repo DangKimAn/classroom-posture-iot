@@ -233,6 +233,36 @@ def test_front_view_slouch_with_straight_face():
     assert raw_label == "slouching"
 
 
+def test_oblique_slouch_reading_not_flagged_as_lateral_lean():
+    """Verify that a student bowed forward reading/writing in oblique view is correctly classified as slouching."""
+    from angle import trunk_angle_from_keypoints, is_lateral_lean
+    from classifier import PostureClassifier
+
+    # Oblique desk view where student bows head down to read/write:
+    # 2D shoulder line is tilted due to camera perspective, but head is pitched down forward
+    oblique_bowed_reading = {
+        "nose": (526.0, 318.0),
+        "right_eye": (533.7, 278.0),
+        "right_ear": (364.5, 287.5),
+        "left_ear": None,
+        "left_eye": None,
+        "left_shoulder": (567.0, 360.0),
+        "right_shoulder": (304.0, 452.0),
+        "left_hip": None,
+        "right_hip": None,
+    }
+    angle = trunk_angle_from_keypoints(oblique_bowed_reading)
+    assert angle is not None
+    assert angle >= 25.0, f"Expected >= 25.0, got {angle}"
+
+    is_lateral = is_lateral_lean(oblique_bowed_reading)
+    assert not is_lateral, "Bowed reading posture in oblique view should not be flagged as lateral lean"
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=25.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=is_lateral)
+    assert raw_label == "slouching"
+
+
 def test_dynamic_seat_assignment_multiple_people():
     from seat_assignment import assign_seats_dynamically
     from pose_estimator import Pose
