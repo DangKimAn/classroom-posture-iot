@@ -10,6 +10,9 @@ classifier:
 publisher:
   interval_seconds: 1.0
   publish_on_change: true
+display:
+  upscale_width: 640
+  upscale_height: 480
 seat_regions:
   - seat_id: "S01"
     left: 0

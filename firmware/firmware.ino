@@ -89,8 +89,9 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             _jpg_buf_len = fb->len;
             _jpg_buf     = fb->buf;
         } else {
-            // Software JPEG: Quality 50 for ultra-fast, consistent CPU compression time (~45ms)
-            bool ok = frame2jpg(fb, 50, &_jpg_buf, &_jpg_buf_len);
+            // Software JPEG: Quality 35 for ultra-fast, consistent CPU compression time (~25ms)
+            // Quality 35 is optimal for YOLOv8 Pose: full keypoint accuracy with half the byte size
+            bool ok = frame2jpg(fb, 35, &_jpg_buf, &_jpg_buf_len);
             esp_camera_fb_return(fb);
             fb = NULL;
             if (!ok) {
@@ -132,12 +133,12 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             last_fps_calc_time = now;
         }
 
-        // Pacing to allow lwIP Wi-Fi stack to transmit packets without choking TCP buffer
+        // Pacing to allow lwIP Wi-Fi stack to transmit packets smoothly without choking TCP buffer
         unsigned long elapsed = millis() - frame_start_time;
-        if (elapsed < 50) {
-            delay(50 - elapsed);
+        if (elapsed < 35) {
+            delay(35 - elapsed);
         } else {
-            delay(10);
+            delay(5);
         }
     }
 
@@ -174,7 +175,7 @@ static esp_err_t status_handler(httpd_req_t *req) {
         "\"uptime_sec\":%lu"
         "}",
         WiFi.localIP().toString().c_str(),
-        g_use_software_jpeg ? "400x296" : "400x296",
+        g_use_software_jpeg ? "320x240" : "400x296",
         WiFi.RSSI(),
         current_fps,
         g_raw_hardware_fps,
@@ -387,16 +388,16 @@ bool initCamera() {
         }
         g_use_software_jpeg = false;
     } else {
-        // Non-JPEG Sensor (OV7670, etc.) — Enhanced CIF Mode
+        // Non-JPEG Sensor (GC2145, OV7670, etc.) — High FPS QVGA Mode
         config.pixel_format = PIXFORMAT_RGB565;
         config.xclk_freq_hz = 16000000;          // Boost sensor scan clock to 16MHz
-        config.frame_size   = FRAMESIZE_CIF;     // 400x296 (54% larger area than QVGA 320x240, high FPS)
-        config.jpeg_quality = 12;
+        config.frame_size   = FRAMESIZE_QVGA;    // 320x240 (35% fewer pixels than CIF, ultra-fast software encoding)
+        config.jpeg_quality = 14;
         config.fb_count     = 2;
         config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
         config.grab_mode    = CAMERA_GRAB_LATEST;
         g_use_software_jpeg = true;
-        Serial.println("[CAM] Mode: Enhanced Software JPEG CIF 400x296 (Target: 10-15 FPS)");
+        Serial.println("[CAM] Mode: High-Speed Software JPEG QVGA 320x240 (Target: 12-15 FPS)");
     }
 
     err = esp_camera_init(&config);

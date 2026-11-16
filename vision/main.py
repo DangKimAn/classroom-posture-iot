@@ -197,7 +197,14 @@ def run(
 
             # 3. Broadcast video immediately to Web Streamer (Zero AI blocking delay!)
             if streamer is not None:
-                annotated_frame = draw_annotations(frame.copy(), latest_annotated_poses, config.get("seat_regions", []))
+                upscale_w = config.get("display", {}).get("upscale_width", 640)
+                upscale_h = config.get("display", {}).get("upscale_height", 480)
+                annotated_frame = draw_annotations(
+                    frame.copy(),
+                    latest_annotated_poses,
+                    config.get("seat_regions", []),
+                    target_size=(upscale_w, upscale_h),
+                )
                 streamer.update_frame(annotated_frame)
 
             fps_counter += 1

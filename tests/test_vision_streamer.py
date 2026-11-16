@@ -46,6 +46,13 @@ def test_annotator_draws_pose_skeleton_and_badge():
     # Some pixels must be non-zero after drawing
     assert np.count_nonzero(annotated) > 0
 
+    # Test upscaling with target_size: 320x240 upscaled to 640x480
+    small_frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    upscaled = draw_annotations(small_frame, poses, regions, target_size=(640, 480))
+    assert upscaled is not None
+    assert upscaled.shape == (480, 640, 3)
+    assert np.count_nonzero(upscaled) > 0
+
 
 def test_mjpeg_streamer_health_and_frame_broadcast():
     # Use ephemeral port 0

@@ -41,9 +41,14 @@ def draw_annotations(
     frame: Any,
     pose_results: Sequence[dict[str, Any]],
     seat_regions: Sequence[Mapping[str, Any]] | None = None,
+    target_size: tuple[int, int] | None = None,
 ) -> Any:
     """
     Annotate frame with skeleton lines, trunk vectors, posture badges, and seat boxes.
+
+    Optionally resizes frame to ``target_size`` (width, height) before annotating,
+    allowing low-resolution capture (e.g. 320x240) to be smoothly upscaled to HD (e.g. 640x480)
+    with crisp high-resolution text and lines.
 
     Each item in ``pose_results`` is a dict containing:
       - "keypoints": dict[str, tuple[float, float] | None]
@@ -54,22 +59,45 @@ def draw_annotations(
     if cv2 is None or frame is None:
         return frame
 
+    orig_h, orig_w = frame.shape[:2]
+    if (
+        target_size is not None
+        and len(target_size) == 2
+        and target_size[0] > 0
+        and target_size[1] > 0
+        and (target_size[0] != orig_w or target_size[1] != orig_h)
+    ):
+        tw, th = int(target_size[0]), int(target_size[1])
+        frame = cv2.resize(frame, (tw, th), interpolation=cv2.INTER_LINEAR)
+        sx = tw / orig_w
+        sy = th / orig_h
+    else:
+        sx = 1.0
+        sy = 1.0
+
+    scale = (sx + sy) / 2.0
+    line_thick = max(1, int(round(2 * scale)))
+    trunk_thick = max(2, int(round(3 * scale)))
+    dot_outer = max(3, int(round(4 * scale)))
+    dot_inner = max(1, int(round(2 * scale)))
+    font_scale = max(0.4, 0.45 * scale)
+
     # 1. Draw seat regions if configured
     if seat_regions:
         for region in seat_regions:
             try:
                 seat_id = str(region.get("seat_id", ""))
-                left = int(region["left"])
-                top = int(region["top"])
-                right = int(region["right"])
-                bottom = int(region["bottom"])
-                cv2.rectangle(frame, (left, top), (right, bottom), (60, 60, 80), 1)
+                left = int(region["left"] * sx)
+                top = int(region["top"] * sy)
+                right = int(region["right"] * sx)
+                bottom = int(region["bottom"] * sy)
+                cv2.rectangle(frame, (left, top), (right, bottom), (60, 60, 80), max(1, int(round(1 * scale))))
                 cv2.putText(
                     frame,
                     f"Seat {seat_id}",
-                    (left + 4, top + 14),
+                    (left + int(4 * sx), top + int(14 * sy)),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.4,
+                    font_scale * 0.9,
                     (140, 150, 170),
                     1,
                     cv2.LINE_AA,
@@ -79,7 +107,11 @@ def draw_annotations(
 
     # 2. Draw each detected pose
     for item in pose_results:
-        keypoints = item.get("keypoints", {})
+        raw_keypoints = item.get("keypoints", {})
+        keypoints = {
+            k: (v[0] * sx, v[1] * sy) if v is not None else None
+            for k, v in raw_keypoints.items()
+        }
         label = item.get("label", "unknown")
         angle = item.get("angle")
         seat_id = item.get("seat_id")
@@ -92,13 +124,13 @@ def draw_annotations(
             if pt1 is not None and pt2 is not None:
                 p1 = (int(pt1[0]), int(pt1[1]))
                 p2 = (int(pt2[0]), int(pt2[1]))
-                cv2.line(frame, p1, p2, color, 2, cv2.LINE_AA)
+                cv2.line(frame, p1, p2, color, line_thick, cv2.LINE_AA)
 
         # Draw keypoint dots
         for pt in keypoints.values():
             if pt is not None:
-                cv2.circle(frame, (int(pt[0]), int(pt[1])), 4, (255, 255, 255), -1, cv2.LINE_AA)
-                cv2.circle(frame, (int(pt[0]), int(pt[1])), 2, color, -1, cv2.LINE_AA)
+                cv2.circle(frame, (int(pt[0]), int(pt[1])), dot_outer, (255, 255, 255), -1, cv2.LINE_AA)
+                cv2.circle(frame, (int(pt[0]), int(pt[1])), dot_inner, color, -1, cv2.LINE_AA)
 
         # Draw trunk vector (Mid-Shoulder or visible shoulder to Mid-Hip or visible hip)
         sh_pt = midpoint(keypoints.get("left_shoulder"), keypoints.get("right_shoulder")) or keypoints.get("right_shoulder") or keypoints.get("left_shoulder")
@@ -106,32 +138,32 @@ def draw_annotations(
         if sh_pt is not None and hip_pt is not None:
             p_sh = (int(sh_pt[0]), int(sh_pt[1]))
             p_hp = (int(hip_pt[0]), int(hip_pt[1]))
-            cv2.line(frame, p_sh, p_hp, (255, 220, 50), 3, cv2.LINE_AA)
-            cv2.circle(frame, p_sh, 5, (255, 220, 50), -1, cv2.LINE_AA)
-            cv2.circle(frame, p_hp, 5, (255, 220, 50), -1, cv2.LINE_AA)
+            cv2.line(frame, p_sh, p_hp, (255, 220, 50), trunk_thick, cv2.LINE_AA)
+            cv2.circle(frame, p_sh, max(3, int(round(5 * scale))), (255, 220, 50), -1, cv2.LINE_AA)
+            cv2.circle(frame, p_hp, max(3, int(round(5 * scale))), (255, 220, 50), -1, cv2.LINE_AA)
 
         # Position for posture badge text (prefer nose, then shoulder, then hip)
         anchor = keypoints.get("nose") or sh_pt or hip_pt
         if anchor is not None:
-            tx = int(anchor[0]) - 40
-            ty = max(20, int(anchor[1]) - 16)
+            tx = int(anchor[0]) - int(40 * sx)
+            ty = max(int(20 * sy), int(anchor[1]) - int(16 * sy))
             angle_str = f"{angle:.1f}°" if angle is not None else "—"
             seat_str = f"[{seat_id}] " if seat_id else ""
             badge_text = f"{seat_str}{label.upper()} {angle_str}"
 
             # Draw background box for text readability
-            (tw, th), baseline = cv2.getTextSize(badge_text, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+            (tw, th), baseline = cv2.getTextSize(badge_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
             cv2.rectangle(
                 frame,
-                (tx - 3, ty - th - 4),
-                (tx + tw + 3, ty + baseline + 1),
+                (tx - 4, ty - th - 5),
+                (tx + tw + 4, ty + baseline + 2),
                 (20, 20, 25),
                 -1,
             )
             cv2.rectangle(
                 frame,
-                (tx - 3, ty - th - 4),
-                (tx + tw + 3, ty + baseline + 1),
+                (tx - 4, ty - th - 5),
+                (tx + tw + 4, ty + baseline + 2),
                 color,
                 1,
             )
@@ -140,7 +172,7 @@ def draw_annotations(
                 badge_text,
                 (tx, ty),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.45,
+                font_scale,
                 color,
                 1,
                 cv2.LINE_AA,
