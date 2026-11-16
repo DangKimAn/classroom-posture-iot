@@ -104,9 +104,9 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             _jpg_buf_len = fb->len;
             _jpg_buf     = fb->buf;
         } else {
-            // Software JPEG: Quality 9 for ultra-lightweight, high-speed VGA compression (~4-6 KB per frame)
+            // Software JPEG: Quality 14 for crisp, high-speed HVGA compression (~8-12 KB per frame)
             // Wide-angle full FOV, minimum Wi-Fi latency, keypoints fully detectable for YOLOv8
-            bool ok = frame2jpg(fb, 9, &_jpg_buf, &_jpg_buf_len);
+            bool ok = frame2jpg(fb, 14, &_jpg_buf, &_jpg_buf_len);
             esp_camera_fb_return(fb);
             fb = NULL;
             if (!ok) {
@@ -226,7 +226,7 @@ static esp_err_t index_handler(httpd_req_t *req) {
         "<div class='viewport'><img src='/stream' alt='Live Video Stream'></div>"
         "<div class='footer'>"
         "<span class='badge'>Stream: <b>ONLINE</b></span>"
-        "<span class='badge'>Resolution: <b>640x480 (Wide FOV)</b></span>"
+        "<span class='badge'>Resolution: <b>480x320 (HVGA High-Speed)</b></span>"
         "<span class='badge'>Paced FPS: <b>10.0 FPS</b></span>"
         "<span class='badge'>Raw JSON: <a href='/status' style='color:#64b5f6'>/status</a></span>"
         "</div></div></body></html>";
@@ -403,19 +403,19 @@ bool initCamera() {
         g_use_software_jpeg = false;
     } else {
         // Non-JPEG Sensor (GC2145, OV7670, etc.) — Wide Full-FOV Max FPS Mode
-        // FRAMESIZE_VGA (640x480) enables full-sensor binning for wide-angle FOV (captures full body at 3m)
-        // 16MHz XCLK boosts sensor readout speed by 33%
-        // Ultra-lightweight JPEG quality 9 produces ~4-6 KB frames with minimal CPU DCT time
+        // FRAMESIZE_HVGA (480x320) cuts pixel processing by 50%, enabling steady 3.5-5.0 FPS
+        // 16MHz XCLK boosts sensor readout speed
+        // Software JPEG quality 14 produces crisp ~8-12 KB frames with minimal CPU DCT time
         // Double-buffer in PSRAM overlaps sensor capture with network transmission
         config.pixel_format = PIXFORMAT_RGB565;
-        config.xclk_freq_hz = 12000000;          // 12MHz stable sensor clock for GC2145/OV7670
-        config.frame_size   = FRAMESIZE_VGA;     // 640x480 wide-angle full view
-        config.jpeg_quality = 9;                 // Ultra-lightweight JPEG (~4-6 KB per frame)
+        config.xclk_freq_hz = 16000000;          // 16MHz sensor clock for high throughput
+        config.frame_size   = FRAMESIZE_HVGA;    // 480x320: 3.5 - 5.0 FPS high speed
+        config.jpeg_quality = 14;                // Balanced crisp JPEG (~8-12 KB per frame)
         config.fb_count     = 2;                 // Double buffer in PSRAM
         config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
         config.grab_mode    = CAMERA_GRAB_LATEST;
         g_use_software_jpeg = true;
-        Serial.println("[CAM] Mode: Max FPS Ultra-Light Software JPEG VGA 640x480 @ 12MHz");
+        Serial.println("[CAM] Mode: Max FPS High-Speed Software JPEG HVGA 480x320 @ 16MHz (Target: 3.5-5.0 FPS)");
     }
 
     err = esp_camera_init(&config);
