@@ -210,7 +210,6 @@ const fpsVal = document.querySelector('#fps-val');
 let isCameraStreaming = false;
 let cameraHealthInterval = null;
 let fpsPollInterval = null;
-let zeroFpsStreak = 0;
 
 function setCameraStatus(state, message) {
   if (cameraStatus && cameraStatusText) {
@@ -247,16 +246,6 @@ async function pollFps() {
       const val = data.fps !== undefined ? data.fps : (data.streaming_fps !== undefined ? data.streaming_fps : null);
       if (val !== null && fpsVal) {
         fpsVal.textContent = Number(val).toFixed(1);
-      }
-      // If server reports active_clients == 0 or 0 FPS while we expect a live stream, auto-reconnect!
-      if (data.active_clients === 0 || (val !== null && Number(val) === 0)) {
-        zeroFpsStreak++;
-        if (zeroFpsStreak >= 3) {
-          zeroFpsStreak = 0;
-          reconnectCameraStream();
-        }
-      } else {
-        zeroFpsStreak = 0;
       }
     }
   } catch {
@@ -301,8 +290,8 @@ function startCamera() {
   // Assign src to initiate MJPEG stream fetch
   cameraStreamImg.onerror = () => {
     if (isCameraStreaming) {
-      setCameraStatus('connecting', 'Đang kết nối lại...');
-      setTimeout(reconnectCameraStream, 1000);
+      setCameraStatus('connecting', 'Mất kết nối, đang thử lại...');
+      setTimeout(reconnectCameraStream, 3000);
     }
   };
   cameraStreamImg.src = url;
