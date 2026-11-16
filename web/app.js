@@ -193,3 +193,217 @@ document.addEventListener('visibilitychange', () => {
 
 refresh();
 setInterval(refresh, 2000);
+
+// ==========================================
+// Live Camera Stream Integration
+// ==========================================
+const CAMERA_URL_STORAGE_KEY = 'classroom_posture_cam_url';
+const cameraUrlInput = document.querySelector('#camera-url-input');
+const cameraToggleBtn = document.querySelector('#camera-toggle-btn');
+const cameraStreamImg = document.querySelector('#camera-stream-img');
+const cameraPlaceholder = document.querySelector('#camera-placeholder');
+const cameraStatus = document.querySelector('#camera-status');
+const cameraStatusText = document.querySelector('#camera-status-text');
+const cameraFpsBadge = document.querySelector('#camera-fps-badge');
+const fpsVal = document.querySelector('#fps-val');
+
+let isCameraStreaming = false;
+let cameraHealthInterval = null;
+let fpsPollInterval = null;
+
+function setCameraStatus(state, message) {
+  if (cameraStatus && cameraStatusText) {
+    cameraStatus.className = `camera-status ${state}`;
+    cameraStatusText.textContent = message;
+  }
+}
+
+async function pollFps() {
+  if (!isCameraStreaming || !cameraUrlInput) return;
+  const url = (cameraUrlInput.value || '').trim();
+  if (!url) return;
+  try {
+    const parsed = new URL(url);
+    const statusUrl = parsed.pathname.includes('stream')
+      ? `${parsed.origin}/status`
+      : `${parsed.origin}/health`;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 800);
+    const resp = await fetch(statusUrl, { signal: controller.signal });
+    clearTimeout(timeoutId);
+
+    if (resp.ok) {
+      const data = await resp.json();
+      const val = data.fps !== undefined ? data.fps : (data.streaming_fps !== undefined ? data.streaming_fps : null);
+      if (val !== null && fpsVal) {
+        fpsVal.textContent = Number(val).toFixed(1);
+      }
+    }
+  } catch {
+    // Non-blocking if endpoint does not support status/health JSON
+  }
+}
+
+function checkCameraFrame() {
+  if (!isCameraStreaming || !cameraStreamImg) return;
+  if (cameraStreamImg.naturalWidth > 0) {
+    setCameraStatus('live', 'Đang phát');
+  }
+}
+
+function startCamera() {
+  if (!cameraUrlInput || !cameraStreamImg) return;
+  const url = (cameraUrlInput.value || '').trim();
+  if (!url) {
+    alert('Vui lòng nhập URL luồng camera (ví dụ: http://192.168.1.100/stream)');
+    cameraUrlInput.focus();
+    return;
+  }
+  try {
+    localStorage.setItem(CAMERA_URL_STORAGE_KEY, url);
+  } catch {
+    // Ignore storage quota/permission errors
+  }
+
+  setCameraStatus('connecting', 'Đang kết nối...');
+  if (cameraToggleBtn) {
+    cameraToggleBtn.textContent = 'Dừng camera';
+    cameraToggleBtn.classList.add('camera-btn-danger');
+  }
+
+  if (cameraPlaceholder) cameraPlaceholder.classList.add('hidden');
+  cameraStreamImg.classList.remove('hidden');
+  if (cameraFpsBadge) {
+    cameraFpsBadge.classList.remove('hidden');
+    if (fpsVal) fpsVal.textContent = '—';
+  }
+
+  // Assign src to initiate MJPEG stream fetch
+  cameraStreamImg.src = url;
+  isCameraStreaming = true;
+
+  if (cameraHealthInterval) clearInterval(cameraHealthInterval);
+  cameraHealthInterval = setInterval(checkCameraFrame, 500);
+
+  if (fpsPollInterval) clearInterval(fpsPollInterval);
+  fpsPollInterval = setInterval(pollFps, 1000);
+  pollFps();
+}
+
+function stopCamera() {
+  if (cameraHealthInterval) {
+    clearInterval(cameraHealthInterval);
+    cameraHealthInterval = null;
+  }
+  if (fpsPollInterval) {
+    clearInterval(fpsPollInterval);
+    fpsPollInterval = null;
+  }
+  if (cameraFpsBadge) {
+    cameraFpsBadge.classList.add('hidden');
+    if (fpsVal) fpsVal.textContent = '—';
+  }
+  if (!cameraStreamImg) return;
+  cameraStreamImg.src = '';
+  cameraStreamImg.classList.add('hidden');
+  if (cameraPlaceholder) cameraPlaceholder.classList.remove('hidden');
+  setCameraStatus('stopped', 'Đã tắt');
+  if (cameraToggleBtn) {
+    cameraToggleBtn.textContent = 'Kết nối camera';
+    cameraToggleBtn.classList.remove('camera-btn-danger');
+  }
+  isCameraStreaming = false;
+}
+
+if (cameraToggleBtn) {
+  cameraToggleBtn.addEventListener('click', () => {
+    if (isCameraStreaming) {
+      stopCamera();
+    } else {
+      startCamera();
+    }
+  });
+}
+
+if (cameraUrlInput) {
+  try {
+    const saved = localStorage.getItem(CAMERA_URL_STORAGE_KEY);
+    cameraUrlInput.value = saved || 'http://localhost:8081/video';
+  } catch {
+    cameraUrlInput.value = 'http://localhost:8081/video';
+  }
+
+  cameraUrlInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (!isCameraStreaming) {
+        startCamera();
+      }
+    }
+  });
+
+  // Preset buttons handler
+  const presetButtons = document.querySelectorAll('.btn-preset');
+  function updatePresetHighlights(currentUrl) {
+    presetButtons.forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.url === currentUrl);
+    });
+  }
+  updatePresetHighlights(cameraUrlInput.value);
+
+  cameraUrlInput.addEventListener('input', () => {
+    updatePresetHighlights(cameraUrlInput.value.trim());
+  });
+
+  presetButtons.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const url = btn.dataset.url;
+      cameraUrlInput.value = url;
+      updatePresetHighlights(url);
+      if (isCameraStreaming) {
+        stopCamera();
+        startCamera();
+      }
+    });
+  });
+}
+
+if (cameraStreamImg) {
+  cameraStreamImg.addEventListener('load', () => {
+    if (isCameraStreaming) {
+      setCameraStatus('live', 'Đang phát');
+    }
+  });
+  cameraStreamImg.addEventListener('error', () => {
+    if (isCameraStreaming) {
+      setCameraStatus('error', 'Lỗi tải luồng');
+    }
+  });
+}
+
+// Fullscreen controls
+const cameraFullscreenBtn = document.querySelector('#camera-fullscreen-btn');
+const cameraViewport = document.querySelector('#camera-viewport');
+
+function toggleFullscreen() {
+  if (!cameraViewport) return;
+  if (!document.fullscreenElement) {
+    if (cameraViewport.requestFullscreen) {
+      cameraViewport.requestFullscreen();
+    } else if (cameraViewport.webkitRequestFullscreen) {
+      cameraViewport.webkitRequestFullscreen();
+    }
+  } else {
+    if (document.exitFullscreen) {
+      document.exitFullscreen();
+    }
+  }
+}
+
+if (cameraFullscreenBtn) {
+  cameraFullscreenBtn.addEventListener('click', toggleFullscreen);
+}
+if (cameraViewport) {
+  cameraViewport.addEventListener('dblclick', toggleFullscreen);
+}

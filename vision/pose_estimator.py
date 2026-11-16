@@ -23,9 +23,15 @@ COCO_POINTS = {
 class PoseEstimator:
     """Run YOLOv8 pose inference; the model is loaded only on first inference."""
 
-    def __init__(self, model_name: str = "yolov8n-pose.pt", keypoint_confidence: float = 0.5) -> None:
+    def __init__(
+        self,
+        model_name: str = "yolov8n-pose.pt",
+        keypoint_confidence: float = 0.5,
+        imgsz: int = 320,
+    ) -> None:
         self.model_name = model_name
         self.keypoint_confidence = keypoint_confidence
+        self.imgsz = imgsz
         self._model: Any | None = None
 
     def _load_model(self) -> Any:
@@ -39,7 +45,7 @@ class PoseEstimator:
 
     def infer(self, frame: Any) -> list[Pose]:
         """Return anonymous poses with low-confidence points set to ``None``."""
-        results = self._load_model()(frame, verbose=False)
+        results = self._load_model()(frame, imgsz=self.imgsz, verbose=False)
         poses: list[Pose] = []
         for result in results:
             keypoints = getattr(result, "keypoints", None)

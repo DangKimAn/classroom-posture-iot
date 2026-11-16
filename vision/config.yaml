@@ -1,6 +1,7 @@
 model:
   name: yolov8n-pose.pt
   keypoint_confidence: 0.5
+  imgsz: 320
 classifier:
   upright_max: 15.0
   leaning_min: 20.0

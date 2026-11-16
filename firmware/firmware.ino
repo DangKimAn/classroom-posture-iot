@@ -24,7 +24,7 @@
 
 // HTTP Streaming Constants
 #define PART_BOUNDARY "123456789000000000000987654321"
-static const char* _STREAM_CONTENT_TYPE = "multipart/x-mixed-replace;boundary=" PART_BOUNDARY;
+static const char* _STREAM_CONTENT_TYPE = "multipart/x-mixed-replace; boundary=" PART_BOUNDARY;
 static const char* _STREAM_BOUNDARY = "\r\n--" PART_BOUNDARY "\r\n";
 static const char* _STREAM_PART = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
 
@@ -63,14 +63,14 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     res = httpd_resp_set_type(req, _STREAM_CONTENT_TYPE);
     if (res != ESP_OK) return res;
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    httpd_resp_set_hdr(req, "X-Framerate", "10");
+    httpd_resp_set_hdr(req, "X-Framerate", "25");
 
     Serial.println("[HTTP] Client connected to /stream");
     digitalWrite(LED_BUILTIN_PIN, LOW);
     g_is_client_connected = true;
 
-    // Target 10 FPS = exactly 100ms per frame budget
-    const unsigned long TARGET_FRAME_TIME_MS = 100;
+    // Target up to 25 FPS = 40ms per frame budget (unlocked from 10 FPS cap)
+    const unsigned long TARGET_FRAME_TIME_MS = 40;
 
     while (true) {
         unsigned long frame_start_time = millis();
@@ -89,8 +89,8 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             _jpg_buf_len = fb->len;
             _jpg_buf     = fb->buf;
         } else {
-            // Software JPEG: Quality 60 for ultra-fast, consistent CPU compression time (~65ms)
-            bool ok = frame2jpg(fb, 60, &_jpg_buf, &_jpg_buf_len);
+            // Software JPEG: Quality 50 for ultra-fast, consistent CPU compression time (~45ms)
+            bool ok = frame2jpg(fb, 50, &_jpg_buf, &_jpg_buf_len);
             esp_camera_fb_return(fb);
             fb = NULL;
             if (!ok) {
@@ -101,15 +101,20 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             jpg_allocated = true;
         }
 
-        // Send Boundary + Header in one single chunk to cut TCP socket overhead
+        // Send RFC 2046 Boundary + Header in one single chunk to cut TCP socket overhead
         size_t hlen = snprintf(part_buf, sizeof(part_buf),
-                              "\r\n--" PART_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
+                              "--" PART_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
                               _jpg_buf_len);
         res = httpd_resp_send_chunk(req, part_buf, hlen);
 
         // Send JPEG image data
         if (res == ESP_OK) {
             res = httpd_resp_send_chunk(req, (const char *)_jpg_buf, _jpg_buf_len);
+        }
+
+        // Send trailing CRLF delimiter
+        if (res == ESP_OK) {
+            res = httpd_resp_send_chunk(req, "\r\n", 2);
         }
 
         if (jpg_allocated) {
@@ -132,11 +137,8 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             last_fps_calc_time = now;
         }
 
-        // Frame Pacer: Sleep remainder of 100ms budget to guarantee rock-solid steady FPS
-        unsigned long elapsed = millis() - frame_start_time;
-        if (elapsed < TARGET_FRAME_TIME_MS) {
-            delay(TARGET_FRAME_TIME_MS - elapsed);
-        }
+        // Zero artificial pacing: yield 1ms for Wi-Fi stack to prevent watchdog trigger
+        delay(1);
     }
 
     g_is_client_connected = false;
@@ -172,7 +174,7 @@ static esp_err_t status_handler(httpd_req_t *req) {
         "\"uptime_sec\":%lu"
         "}",
         WiFi.localIP().toString().c_str(),
-        g_use_software_jpeg ? "320x240" : "640x480",
+        g_use_software_jpeg ? "400x296" : "400x296",
         WiFi.RSSI(),
         current_fps,
         g_raw_hardware_fps,
@@ -369,12 +371,12 @@ bool initCamera() {
         config.pixel_format = PIXFORMAT_JPEG;
         config.xclk_freq_hz = 20000000;
         if (psramFound()) {
-            config.frame_size   = FRAMESIZE_VGA; // 640×480
-            config.jpeg_quality = 12;
+            config.frame_size   = FRAMESIZE_CIF; // 400×296 (Optimal goldilocks size: 20-25 FPS steady Wi-Fi stream)
+            config.jpeg_quality = 12;            // Crisp JPEG quality (10-12)
             config.fb_count     = 2;             // dual-buffer for max FPS
             config.fb_location  = CAMERA_FB_IN_PSRAM;
             config.grab_mode    = CAMERA_GRAB_LATEST;
-            Serial.println("[CAM] Mode: Hardware JPEG VGA 640x480 + 20MHz (Target: 20-25 FPS)");
+            Serial.println("[CAM] Mode: Hardware JPEG CIF 400x296 + 20MHz (Target: 20-25 FPS)");
         } else {
             config.frame_size   = FRAMESIZE_CIF;
             config.jpeg_quality = 14;
@@ -385,16 +387,16 @@ bool initCamera() {
         }
         g_use_software_jpeg = false;
     } else {
-        // Non-JPEG Sensor (OV7670, etc.) — Optimized Goldilocks Mode
+        // Non-JPEG Sensor (OV7670, etc.) — Enhanced CIF Mode
         config.pixel_format = PIXFORMAT_RGB565;
         config.xclk_freq_hz = 16000000;          // Boost sensor scan clock to 16MHz
-        config.frame_size   = FRAMESIZE_QVGA;    // 320x240 (Optimal Goldilocks Resolution, 4:3)
+        config.frame_size   = FRAMESIZE_CIF;     // 400x296 (54% larger area than QVGA 320x240, high FPS)
         config.jpeg_quality = 12;
         config.fb_count     = 2;
         config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
         config.grab_mode    = CAMERA_GRAB_LATEST;
         g_use_software_jpeg = true;
-        Serial.println("[CAM] Mode: Goldilocks Software JPEG QVGA 320x240 + 16MHz (Target: 8-10 FPS)");
+        Serial.println("[CAM] Mode: Enhanced Software JPEG CIF 400x296 (Target: 10-15 FPS)");
     }
 
     err = esp_camera_init(&config);

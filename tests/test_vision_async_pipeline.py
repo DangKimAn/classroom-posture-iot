@@ -1,0 +1,126 @@
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+import numpy as np
+import pytest
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT / "vision"))
+
+from main import _process_ai_frame, validate_config
+from pose_estimator import Pose, PoseEstimator
+
+
+def test_validate_config_with_imgsz():
+    base_config = {
+        "model": {"name": "yolov8n-pose.pt", "keypoint_confidence": 0.5, "imgsz": 320},
+        "classifier": {"upright_max": 15, "leaning_min": 20, "slouching_min": 25, "smoothing_window": 5},
+        "publisher": {"interval_seconds": 1.0, "publish_on_change": True},
+        "seat_regions": [],
+    }
+    validated = validate_config(base_config)
+    assert validated["model"]["imgsz"] == 320
+
+    # Invalid imgsz
+    bad_config = dict(base_config)
+    bad_config["model"] = {"name": "yolov8n-pose.pt", "keypoint_confidence": 0.5, "imgsz": 16}
+    with pytest.raises(ValueError, match="imgsz"):
+        validate_config(bad_config)
+
+
+def test_pose_estimator_imgsz_parameter():
+    estimator = PoseEstimator(imgsz=256)
+    assert estimator.imgsz == 256
+
+
+def test_process_ai_frame_asynchronously():
+    config = {
+        "model": {"name": "yolov8n-pose.pt", "keypoint_confidence": 0.5, "imgsz": 320},
+        "classifier": {"upright_max": 15, "leaning_min": 20, "slouching_min": 25, "smoothing_window": 5},
+        "publisher": {"interval_seconds": 1.0, "publish_on_change": True},
+        "seat_regions": [{"seat_id": "S01", "left": 0, "top": 0, "right": 200, "bottom": 200}],
+    }
+    mock_estimator = MagicMock()
+    mock_estimator.infer.return_value = [
+        Pose(
+            keypoints={
+                "left_shoulder": (40.0, 50.0),
+                "right_shoulder": (60.0, 50.0),
+                "left_hip": (45.0, 100.0),
+                "right_hip": (55.0, 100.0),
+            },
+            confidence=0.92,
+        )
+    ]
+    mock_publisher = MagicMock()
+    mock_publisher.publish.return_value = True
+
+    classifiers = {}
+    last_published = {}
+    frame = np.zeros((200, 200, 3), dtype=np.uint8)
+
+    annotated = _process_ai_frame(
+        frame=frame,
+        estimator=mock_estimator,
+        config=config,
+        classifiers=classifiers,
+        publisher=mock_publisher,
+        last_published=last_published,
+    )
+
+    assert len(annotated) == 1
+    assert annotated[0]["seat_id"] == "S01"
+    assert annotated[0]["label"] == "upright"
+    assert annotated[0]["angle"] is not None
+    assert mock_publisher.publish.called
+    assert "S01" in last_published
+
+
+def test_trunk_angle_fallback_when_hips_are_missing():
+    from angle import trunk_angle_from_keypoints
+
+    # Only head and shoulders visible (common when seated at desk)
+    keypoints = {
+        "nose": (50.0, 20.0),
+        "left_shoulder": (40.0, 50.0),
+        "right_shoulder": (60.0, 50.0),
+        "left_hip": None,
+        "right_hip": None,
+    }
+    angle = trunk_angle_from_keypoints(keypoints)
+    assert angle is not None
+    # Straight vertical head-to-shoulder vector has 0 degree angle
+    assert round(angle, 1) == 0.0
+
+
+def test_video_capture_stream_direct_http():
+    import sys
+    import threading
+    import time
+    from pathlib import Path
+
+    mocks_dir = str(Path(__file__).parent / "mocks")
+    if mocks_dir not in sys.path:
+        sys.path.insert(0, mocks_dir)
+
+    from camera_mock import ThreadedHTTPServer, MockCameraHTTPHandler, MockCameraFrameGenerator
+    from capture import VideoCaptureStream
+
+    server = ThreadedHTTPServer(("127.0.0.1", 0), MockCameraHTTPHandler)
+    server.generator = MockCameraFrameGenerator()
+    server.target_fps = 25
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    cap = VideoCaptureStream(f"http://127.0.0.1:{port}/stream")
+    try:
+        time.sleep(0.3)
+        frame = cap.read()
+        assert frame is not None
+        assert len(frame.shape) == 3
+    finally:
+        cap.close()
+        server.shutdown()
+        server.server_close()

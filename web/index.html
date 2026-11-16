@@ -51,16 +51,61 @@
     </section>
 
     <section class="content-grid">
-      <article class="panel overview-panel">
-        <div class="panel-heading">
-          <div><h2>Trạng thái theo vị trí</h2><p>Cập nhật mới nhất cho từng mã ghế</p></div>
-          <span class="panel-icon" aria-hidden="true">▦</span>
-        </div>
-        <div id="seat-map" class="seat-map" aria-live="polite">
-          <div class="empty-state"><span class="empty-icon">⌁</span><strong>Đang chờ dữ liệu</strong><p>Khi backend nhận sự kiện, trạng thái từng vị trí sẽ xuất hiện tại đây.</p></div>
-        </div>
-        <div class="privacy-note"><span class="privacy-icon">◇</span><div><strong>Xử lý tôn trọng quyền riêng tư</strong><p>Dashboard chỉ nhận mã vị trí và kết quả tư thế; không hiển thị hoặc lưu ảnh/video.</p></div></div>
-      </article>
+      <div class="content-column-main">
+        <article class="panel camera-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Camera giám sát trực tiếp</h2>
+              <p>Luồng video thời gian thực từ ESP32-CAM</p>
+            </div>
+            <div class="camera-heading-right">
+              <span id="camera-fps-badge" class="badge-fps hidden"><strong id="fps-val">—</strong> FPS</span>
+              <button id="camera-fullscreen-btn" type="button" class="btn-fullscreen" title="Phóng to toàn màn hình" aria-label="Phóng to toàn màn hình">⛶ Phóng to</button>
+              <div id="camera-status" class="camera-status stopped">
+                <span class="status-dot"></span>
+                <span id="camera-status-text">Đã tắt</span>
+              </div>
+              <span class="panel-icon" aria-hidden="true">📹</span>
+            </div>
+          </div>
+          <div class="camera-toolbar">
+            <div class="camera-input-group">
+              <input id="camera-url-input" type="url" placeholder="http://localhost:8081/video" aria-label="URL luồng camera">
+            </div>
+            <div class="camera-btn-group">
+              <button id="camera-toggle-btn" type="button" class="camera-btn-primary">Kết nối camera</button>
+            </div>
+          </div>
+          <div class="camera-presets">
+            <span class="preset-label">Nguồn phát:</span>
+            <button type="button" class="btn-preset active" data-url="http://localhost:8081/video">⚡ AI Vision (Khung xương)</button>
+            <button type="button" class="btn-preset" data-url="http://192.168.1.10/stream">📷 ESP32-CAM (Gốc)</button>
+          </div>
+          <div class="camera-viewport" id="camera-viewport">
+            <div id="camera-placeholder" class="camera-placeholder">
+              <span class="cam-placeholder-icon" aria-hidden="true">📷</span>
+              <p class="placeholder-title">Chưa kết nối luồng camera</p>
+              <p class="placeholder-desc">Chọn nguồn <strong>AI Vision (Khung xương)</strong> hoặc nhập URL rồi bấm <strong>Kết nối camera</strong> để xem trực tiếp.</p>
+            </div>
+            <img id="camera-stream-img" class="camera-stream-img hidden" alt="Luồng video trực tiếp từ ESP32-CAM">
+          </div>
+          <div class="camera-footer">
+            <span class="privacy-icon" aria-hidden="true">◇</span>
+            <span>Luồng video kết nối trực tiếp LAN trên trình duyệt; không lưu hay gửi qua máy chủ.</span>
+          </div>
+        </article>
+
+        <article class="panel overview-panel">
+          <div class="panel-heading">
+            <div><h2>Trạng thái theo vị trí</h2><p>Cập nhật mới nhất cho từng mã ghế</p></div>
+            <span class="panel-icon" aria-hidden="true">▦</span>
+          </div>
+          <div id="seat-map" class="seat-map" aria-live="polite">
+            <div class="empty-state"><span class="empty-icon">⌁</span><strong>Đang chờ dữ liệu</strong><p>Khi backend nhận sự kiện, trạng thái từng vị trí sẽ xuất hiện tại đây.</p></div>
+          </div>
+          <div class="privacy-note"><span class="privacy-icon">◇</span><div><strong>Xử lý tôn trọng quyền riêng tư</strong><p>Dashboard chỉ nhận mã vị trí và kết quả tư thế; không hiển thị hoặc lưu ảnh/video.</p></div></div>
+        </article>
+      </div>
 
       <article class="panel events-panel">
         <div class="panel-heading">

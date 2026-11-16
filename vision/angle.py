@@ -38,8 +38,19 @@ def calculate_angle_vertical(top_point: Sequence[float] | None, bottom_point: Se
 
 
 def trunk_angle_from_keypoints(keypoints: Mapping[str, Sequence[float] | None]) -> float | None:
-    """Compute trunk angle from shoulder and hip midpoints when all points exist."""
+    """
+    Compute trunk angle from shoulder and hip midpoints.
+    Fallback (D-02): If hips are occluded by a desk, compute angle from head/ears to shoulders.
+    """
     shoulders = midpoint(keypoints.get("left_shoulder"), keypoints.get("right_shoulder"))
     hips = midpoint(keypoints.get("left_hip"), keypoints.get("right_hip"))
-    return calculate_angle_vertical(shoulders, hips)
+    if shoulders is not None and hips is not None:
+        return calculate_angle_vertical(shoulders, hips)
+
+    # Fallback for seated students when hips are out of view or blocked by desk:
+    head = midpoint(keypoints.get("left_ear"), keypoints.get("right_ear")) or _as_point(keypoints.get("nose"))
+    if head is not None and shoulders is not None:
+        return calculate_angle_vertical(head, shoulders)
+
+    return None
 
