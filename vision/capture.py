@@ -61,6 +61,7 @@ class VideoCaptureStream:
                 path += "?" + parsed.query
 
             sock = socket.create_connection((host, port), timeout=5.0)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if parsed.scheme == "https":
                 import ssl
                 ctx = ssl.create_default_context()
@@ -130,8 +131,8 @@ class VideoCaptureStream:
                 now = time.time()
                 with self._condition:
                     last_time = self._last_frame_time
-                if last_time > 0 and (now - last_time > 8.0):
-                    LOGGER.debug("HTTP stream socket timed out (>8s without frame)")
+                if last_time > 0 and (now - last_time > 15.0):
+                    LOGGER.debug("HTTP stream socket timed out (>15s without frame)")
                     break
                 continue
             except OSError as exc:
@@ -192,15 +193,15 @@ class VideoCaptureStream:
                             time.sleep(0.05)
                         return None
 
-                    # If background worker hasn't produced a fresh frame yet, wait up to 0.8s
+                    # If background worker hasn't produced a fresh frame yet, wait up to 1.5s
                     if self._latest_frame is None or self._frame_id == self._last_read_id:
-                        self._condition.wait(timeout=0.8)
+                        self._condition.wait(timeout=1.5)
 
                     now = time.time()
                     last_time = self._last_frame_time
-                    # If worker hasn't received any frame for > 8.0s, reconnect
-                    if last_time > 0 and (now - last_time > 8.0):
-                        LOGGER.warning("Video stream stale for >8s; reconnecting")
+                    # If worker hasn't received any frame for > 15.0s, reconnect
+                    if last_time > 0 and (now - last_time > 15.0):
+                        LOGGER.warning("Video stream stale for >15s; reconnecting")
                         self.close()
                         if self._connect_http():
                             time.sleep(0.05)
