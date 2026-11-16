@@ -44,7 +44,7 @@ def estimate_forward_slouch_angle(
     hip_left: Sequence[float] | None = None,
     hip_right: Sequence[float] | None = None,
     head_point: Sequence[float] | None = None,
-    nominal_trunk_ratio: float = 1.05,
+    nominal_trunk_ratio: float = 1.18,
     nominal_head_ratio: float = 0.42,
 ) -> float:
     """
@@ -93,7 +93,7 @@ def estimate_forward_slouch_angle(
 
 def trunk_angle_from_keypoints(
     keypoints: Mapping[str, Sequence[float] | None],
-    nominal_trunk_ratio: float = 1.05,
+    nominal_trunk_ratio: float = 1.18,
     nominal_head_ratio: float = 0.42,
 ) -> float | None:
     """
