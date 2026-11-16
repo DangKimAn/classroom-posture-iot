@@ -10,6 +10,7 @@
 #include "esp_camera.h"
 #include <WiFi.h>
 #include "esp_http_server.h"
+#include <lwip/sockets.h>
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
 
