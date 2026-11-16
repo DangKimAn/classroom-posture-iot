@@ -49,7 +49,7 @@ class VideoCaptureStream:
                 str(self.source),
                 headers={"User-Agent": "PostureMonitor/1.0", "Accept": "*/*"},
             )
-            resp = urllib.request.urlopen(req, timeout=5.0)
+            resp = urllib.request.urlopen(req, timeout=10.0)
             self._http_response = resp
             LOGGER.info("Connected to HTTP video stream: %s", self.source)
             self._running = True
@@ -82,23 +82,24 @@ class VideoCaptureStream:
                 stream_bytes += chunk
                 while True:
                     a = stream_bytes.find(b"\xff\xd8")
-                    b = stream_bytes.find(b"\xff\xd9")
-                    if a != -1 and b != -1 and b > a:
-                        jpg_bytes = stream_bytes[a : b + 2]
-                        stream_bytes = stream_bytes[b + 2 :]
-                        frame = cv2.imdecode(
-                            np.frombuffer(jpg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR
-                        )
-                        if frame is not None:
-                            now = time.time()
-                            with self._lock:
-                                self._latest_frame = frame
-                                self._last_frame_time = now
-                    else:
-                        if len(stream_bytes) > 200000:
-                            # Discard accumulated stale buffer if boundary wasn't found
-                            stream_bytes = stream_bytes[-32768:]
+                    if a == -1:
+                        stream_bytes = stream_bytes[-1:]
                         break
+                    if a > 0:
+                        stream_bytes = stream_bytes[a:]
+                    b = stream_bytes.find(b"\xff\xd9")
+                    if b == -1:
+                        break
+                    jpg_bytes = stream_bytes[: b + 2]
+                    stream_bytes = stream_bytes[b + 2 :]
+                    frame = cv2.imdecode(
+                        np.frombuffer(jpg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR
+                    )
+                    if frame is not None:
+                        now = time.time()
+                        with self._lock:
+                            self._latest_frame = frame
+                            self._last_frame_time = now
             except Exception as exc:
                 LOGGER.debug("HTTP stream read error: %s", exc)
                 time.sleep(0.05)
@@ -152,10 +153,10 @@ class VideoCaptureStream:
                     frame = self._latest_frame
                     last_time = self._last_frame_time
 
-                # If worker hasn't received a frame for > 3.0s, reconnect
+                # If worker hasn't received a frame for > 8.0s, reconnect
                 now = time.time()
-                if last_time > 0 and (now - last_time > 3.0):
-                    LOGGER.warning("Video stream stale for >3s; reconnecting")
+                if last_time > 0 and (now - last_time > 8.0):
+                    LOGGER.warning("Video stream stale for >8s; reconnecting")
                     self.close()
                     if self._connect_http():
                         time.sleep(0.05)

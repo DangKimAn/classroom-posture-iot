@@ -101,20 +101,15 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             jpg_allocated = true;
         }
 
-        // Send RFC 2046 Boundary + Header in one single chunk to cut TCP socket overhead
+        // Send Boundary + Header in one single chunk to cut TCP socket overhead
         size_t hlen = snprintf(part_buf, sizeof(part_buf),
-                              "--" PART_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
+                              "\r\n--" PART_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
                               _jpg_buf_len);
         res = httpd_resp_send_chunk(req, part_buf, hlen);
 
         // Send JPEG image data
         if (res == ESP_OK) {
             res = httpd_resp_send_chunk(req, (const char *)_jpg_buf, _jpg_buf_len);
-        }
-
-        // Send trailing CRLF delimiter
-        if (res == ESP_OK) {
-            res = httpd_resp_send_chunk(req, "\r\n", 2);
         }
 
         if (jpg_allocated) {
@@ -137,8 +132,13 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             last_fps_calc_time = now;
         }
 
-        // Zero artificial pacing: yield 1ms for Wi-Fi stack to prevent watchdog trigger
-        delay(1);
+        // Pacing to allow lwIP Wi-Fi stack to transmit packets without choking TCP buffer
+        unsigned long elapsed = millis() - frame_start_time;
+        if (elapsed < 50) {
+            delay(50 - elapsed);
+        } else {
+            delay(10);
+        }
     }
 
     g_is_client_connected = false;
