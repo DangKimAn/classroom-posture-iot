@@ -17,6 +17,11 @@ seat_regions:
   - seat_id: "S01"
     left: 0
     top: 0
-    right: 1280
-    bottom: 720
+    right: 320
+    bottom: 480
+  - seat_id: "S02"
+    left: 320
+    top: 0
+    right: 640
+    bottom: 480
 
