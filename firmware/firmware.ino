@@ -388,17 +388,18 @@ bool initCamera() {
         }
         g_use_software_jpeg = false;
     } else {
-        // Non-JPEG Sensor (GC2145, OV7670, etc.) — Enhanced CIF Mode (400x296)
-        // GC2145 requires CIF native windowing for stable VSYNC timing
+        // Non-JPEG Sensor (GC2145, OV7670, etc.) — Stable Single-Buffer Streaming Mode
+        // Espressif spec: Non-JPEG sensors MUST use fb_count=1 and CAMERA_GRAB_WHEN_EMPTY
+        // to prevent DMA FIFO overflow and desync during Wi-Fi transmission.
         config.pixel_format = PIXFORMAT_RGB565;
         config.xclk_freq_hz = 16000000;          // Boost sensor scan clock to 16MHz
         config.frame_size   = FRAMESIZE_CIF;     // 400x296 (Native stable sensor resolution)
         config.jpeg_quality = 12;
-        config.fb_count     = 2;
+        config.fb_count     = 1;
         config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
-        config.grab_mode    = CAMERA_GRAB_LATEST;
+        config.grab_mode    = CAMERA_GRAB_WHEN_EMPTY;
         g_use_software_jpeg = true;
-        Serial.println("[CAM] Mode: Enhanced Software JPEG CIF 400x296 (Target: 8-10 FPS)");
+        Serial.println("[CAM] Mode: Stable Software JPEG CIF 400x296 (Target: 8-10 FPS)");
     }
 
     err = esp_camera_init(&config);

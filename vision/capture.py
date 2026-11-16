@@ -67,14 +67,13 @@ class VideoCaptureStream:
                 sock = ctx.wrap_socket(sock, server_hostname=host)
 
             req = (
-                f"GET {path} HTTP/1.0\r\n"
+                f"GET {path} HTTP/1.1\r\n"
                 f"Host: {host}:{port}\r\n"
                 f"User-Agent: PostureAI-Vision/1.0\r\n"
-                f"Accept: multipart/x-mixed-replace, image/jpeg, */*\r\n"
-                f"Connection: close\r\n\r\n"
+                f"Accept: multipart/x-mixed-replace, image/jpeg, */*\r\n\r\n"
             )
             sock.sendall(req.encode("ascii"))
-            sock.settimeout(4.0)
+            sock.settimeout(6.0)
             self._http_socket = sock
             LOGGER.info("Connected to HTTP video stream: %s", self.source)
             self._running = True
