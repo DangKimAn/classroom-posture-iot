@@ -44,8 +44,8 @@ def estimate_forward_slouch_angle(
     hip_left: Sequence[float] | None = None,
     hip_right: Sequence[float] | None = None,
     head_point: Sequence[float] | None = None,
-    nominal_trunk_ratio: float = 1.15,
-    nominal_head_ratio: float = 0.45,
+    nominal_trunk_ratio: float = 1.05,
+    nominal_head_ratio: float = 0.42,
 ) -> float:
     """
     Estimate forward slouch / flexion angle in degrees from 2D foreshortening in front view.
@@ -91,7 +91,11 @@ def estimate_forward_slouch_angle(
     return max(forward_angles) if forward_angles else 0.0
 
 
-def trunk_angle_from_keypoints(keypoints: Mapping[str, Sequence[float] | None]) -> float | None:
+def trunk_angle_from_keypoints(
+    keypoints: Mapping[str, Sequence[float] | None],
+    nominal_trunk_ratio: float = 1.05,
+    nominal_head_ratio: float = 0.42,
+) -> float | None:
     """
     Compute trunk angle from shoulder and hip keypoints across all camera angles.
 
@@ -168,8 +172,8 @@ def trunk_angle_from_keypoints(keypoints: Mapping[str, Sequence[float] | None]) 
             hip_left=hip_l,
             hip_right=hip_r,
             head_point=head or nose,
-            nominal_trunk_ratio=1.15,
-            nominal_head_ratio=0.45,
+            nominal_trunk_ratio=nominal_trunk_ratio,
+            nominal_head_ratio=nominal_head_ratio,
         )
 
     # Head pitch detection in front view
