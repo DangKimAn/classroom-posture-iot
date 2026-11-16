@@ -144,6 +144,40 @@ def test_trunk_angle_front_view_slouch_foreshortening():
     assert angle_slouch >= 25.0
 
 
+def test_multi_angle_slouch_with_neck_flexion():
+    from angle import trunk_angle_from_keypoints
+
+    # Seated with hips and shoulders vertical (back against chair), but neck craned forward 30 degrees
+    pose_neck_slouch = {
+        "nose": (450.0, 200.0),            # Craned forward over desk
+        "left_shoulder": (400.0, 260.0),
+        "right_shoulder": (400.0, 260.0),
+        "left_hip": (400.0, 410.0),        # Hips vertical below shoulders
+        "right_hip": (400.0, 410.0),
+    }
+    angle = trunk_angle_from_keypoints(pose_neck_slouch)
+    assert angle is not None
+    assert angle >= 25.0
+
+
+def test_is_lateral_lean_detection():
+    from angle import is_lateral_lean
+
+    # Upright: level shoulders
+    upright = {
+        "left_shoulder": (350.0, 200.0),
+        "right_shoulder": (250.0, 200.0),
+    }
+    assert not is_lateral_lean(upright)
+
+    # Lateral lean: right shoulder dropped 30px (e.g. resting head on right hand)
+    lateral_lean = {
+        "left_shoulder": (350.0, 190.0),
+        "right_shoulder": (250.0, 220.0),
+    }
+    assert is_lateral_lean(lateral_lean)
+
+
 def test_video_capture_stream_direct_http():
     import sys
     import threading

@@ -27,23 +27,27 @@ class PostureClassifier:
         self.slouching_min = slouching_min
         self._labels: deque[str] = deque(maxlen=window_size)
 
-    def classify_raw(self, angle: float | None) -> str:
+    def classify_raw(self, angle: float | None, is_lateral: bool = False) -> str:
         """Classify one angle without temporal smoothing."""
         if angle is None or not isinstance(angle, (int, float)) or not isfinite(angle) or angle < 0:
             return "unknown"
         if angle <= self.upright_max:
             return "upright"
-        if angle >= self.slouching_min:
-            return "slouching"
-        # The 15--20 degree interval is deliberately conservative: it remains
-        # unknown rather than asserting a posture below the leaning threshold.
-        if angle >= self.leaning_min:
-            return "leaning"
+        if is_lateral:
+            if angle >= self.leaning_min:
+                return "leaning"
+            if angle >= self.slouching_min:
+                return "slouching"
+        else:
+            if angle >= self.slouching_min:
+                return "slouching"
+            if angle >= self.leaning_min:
+                return "leaning"
         return "unknown"
 
-    def classify(self, angle: float | None) -> tuple[str, str]:
+    def classify(self, angle: float | None, is_lateral: bool = False) -> tuple[str, str]:
         """Return ``(smoothed_label, raw_label)`` for one frame."""
-        raw_label = self.classify_raw(angle)
+        raw_label = self.classify_raw(angle, is_lateral=is_lateral)
         self._labels.append(raw_label)
         counts = Counter(self._labels)
         # max preserves the latest occurrence as a deterministic tie-breaker.

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 try:  # Package execution: python -m vision.main
-    from .angle import trunk_angle_from_keypoints
+    from .angle import is_lateral_lean, trunk_angle_from_keypoints
     from .annotator import draw_annotations
     from .capture import VideoCaptureStream
     from .classifier import PostureClassifier
@@ -19,7 +19,7 @@ try:  # Package execution: python -m vision.main
     from .seat_assignment import assign_seat, reference_point
     from .streamer import MjpegStreamer
 except ImportError:  # Direct script execution: python vision/main.py
-    from angle import trunk_angle_from_keypoints
+    from angle import is_lateral_lean, trunk_angle_from_keypoints
     from annotator import draw_annotations
     from capture import VideoCaptureStream
     from classifier import PostureClassifier
@@ -98,6 +98,7 @@ def _process_ai_frame(
     for pose in poses:
         seat_id = assign_seat(reference_point(pose.keypoints), seat_regions)
         angle = trunk_angle_from_keypoints(pose.keypoints)
+        is_lateral = is_lateral_lean(pose.keypoints)
         classifier_key = seat_id or "unassigned"
         classifier = classifiers.setdefault(
             classifier_key,
@@ -108,7 +109,7 @@ def _process_ai_frame(
                 classifier_config["smoothing_window"],
             ),
         )
-        label, _raw_label = classifier.classify(angle)
+        label, _raw_label = classifier.classify(angle, is_lateral=is_lateral)
 
         annotated_poses.append({
             "keypoints": pose.keypoints,

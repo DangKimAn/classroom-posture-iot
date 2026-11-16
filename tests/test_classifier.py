@@ -38,3 +38,17 @@ def test_classifier_labels():
     # Sau 1 lan None, da so van la upright hoac dang cap nhat
     raw = clf.classify_raw(None)
     assert raw == "unknown"
+
+
+def test_classifier_lateral_vs_forward_distinction():
+    clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
+
+    # 22 degrees forward flexion -> slouching
+    assert clf.classify_raw(22.0, is_lateral=False) == "slouching"
+
+    # 22 degrees lateral tilt -> leaning
+    assert clf.classify_raw(22.0, is_lateral=True) == "leaning"
+
+    # 12 degrees -> upright regardless of direction
+    assert clf.classify_raw(12.0, is_lateral=False) == "upright"
+    assert clf.classify_raw(12.0, is_lateral=True) == "upright"

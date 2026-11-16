@@ -93,35 +93,49 @@ def estimate_forward_slouch_angle(
 
 def trunk_angle_from_keypoints(keypoints: Mapping[str, Sequence[float] | None]) -> float | None:
     """
-    Compute trunk angle from shoulder and hip keypoints.
+    Compute trunk angle from shoulder and hip keypoints across all camera angles.
 
     Supports:
-    1. Front View: Uses both shoulders and hips, combining lateral tilt and forward slouching.
-    2. Side View: When seated sideways and one shoulder/hip is occluded, uses the single
-       visible shoulder and hip to directly measure spine inclination.
-    3. Fallback (D-02): If hips are blocked by desk, computes angle from head to shoulders.
+    1. Front View: Uses both shoulders and hips, combining upper neck flexion and torso foreshortening.
+    2. Oblique / 3/4 View: Robust to rotated viewpoints using cervical & spine vector projections.
+    3. Side View: When seated sideways and one shoulder/hip is occluded, measures spine/neck inclination.
+    4. Desk Occlusion Fallback (D-02): If hips are blocked by desk, combines neck tilt & head drop.
     """
     sh_l = keypoints.get("left_shoulder")
     sh_r = keypoints.get("right_shoulder")
     hip_l = keypoints.get("left_hip")
     hip_r = keypoints.get("right_hip")
-    head = midpoint(keypoints.get("left_ear"), keypoints.get("right_ear")) or _as_point(keypoints.get("nose"))
+    ear_mid = midpoint(keypoints.get("left_ear"), keypoints.get("right_ear"))
+    ear_any = ear_mid or _as_point(keypoints.get("left_ear")) or _as_point(keypoints.get("right_ear"))
+    nose = _as_point(keypoints.get("nose"))
+    head = ear_mid or nose
 
     # In front view: both points exist -> midpoint.
     # In side view: one point is occluded -> use the visible point.
     shoulders = midpoint(sh_l, sh_r) or _as_point(sh_r) or _as_point(sh_l)
     hips = midpoint(hip_l, hip_r) or _as_point(hip_r) or _as_point(hip_l)
 
-    lateral_angle: float | None = None
-    if shoulders is not None and hips is not None:
-        lateral_angle = calculate_angle_vertical(shoulders, hips)
-    elif head is not None and shoulders is not None:
-        lateral_angle = calculate_angle_vertical(head, shoulders)
+    angles: list[float] = []
 
-    if lateral_angle is None:
+    # 1. Torso vector (shoulders to hips)
+    if shoulders is not None and hips is not None:
+        a_trunk = calculate_angle_vertical(shoulders, hips)
+        if a_trunk is not None:
+            angles.append(a_trunk)
+
+    # 2. Upper back / Cervical vector (head to shoulders)
+    # Essential for detecting neck slouch and forward head craning over desk
+    if head is not None and shoulders is not None:
+        a_neck = calculate_angle_vertical(head, shoulders)
+        if a_neck is not None:
+            angles.append(a_neck)
+
+    if not angles:
         return None
 
-    # Forward slouch estimation is active in front view when both shoulders are visible
+    base_angle = max(angles)
+
+    # 3. Forward slouch estimation via 2D foreshortening in front & 3/4 views
     forward_angle = 0.0
     if sh_l is not None and sh_r is not None:
         forward_angle = estimate_forward_slouch_angle(
@@ -130,6 +144,46 @@ def trunk_angle_from_keypoints(keypoints: Mapping[str, Sequence[float] | None]) 
             hip_left=hip_l,
             hip_right=hip_r,
             head_point=head,
+            nominal_trunk_ratio=1.30,
+            nominal_head_ratio=0.50,
         )
 
-    return max(lateral_angle, forward_angle)
+    # 4. Head pitch detection (nose dropping relative to ears when looking down at desk)
+    pitch_angle = 0.0
+    if nose is not None and ear_any is not None and sh_l is not None and sh_r is not None:
+        p_sh_l, p_sh_r = _as_point(sh_l), _as_point(sh_r)
+        if p_sh_l and p_sh_r:
+            w_shoulder = math.hypot(p_sh_r[0] - p_sh_l[0], p_sh_r[1] - p_sh_l[1])
+            if w_shoulder > 1e-3:
+                dy_nose = nose[1] - ear_any[1]
+                pitch_ratio = dy_nose / w_shoulder
+                if pitch_ratio > 0.12:
+                    pitch_angle = min(50.0, (pitch_ratio - 0.12) * 120.0)
+
+    return max(base_angle, forward_angle, pitch_angle)
+
+
+def is_lateral_lean(keypoints: Mapping[str, Sequence[float] | None], lateral_threshold: float = 12.0) -> bool:
+    """Detect whether posture tilt is predominantly lateral (sideways) rather than forward."""
+    sh_l = _as_point(keypoints.get("left_shoulder"))
+    sh_r = _as_point(keypoints.get("right_shoulder"))
+    if sh_l is not None and sh_r is not None:
+        dx = abs(sh_r[0] - sh_l[0])
+        dy = abs(sh_r[1] - sh_l[1])
+        if dx > 1e-3:
+            shoulder_tilt = degrees(atan2(dy, dx))
+            if shoulder_tilt >= lateral_threshold:
+                return True
+
+    # Check lateral coronal offset between shoulders and hips
+    hip_l = _as_point(keypoints.get("left_hip"))
+    hip_r = _as_point(keypoints.get("right_hip"))
+    sh = midpoint(sh_l, sh_r) or sh_r or sh_l
+    hip = midpoint(hip_l, hip_r) or hip_r or hip_l
+    if sh is not None and hip is not None:
+        dx = abs(sh[0] - hip[0])
+        dy = abs(sh[1] - hip[1])
+        if dy > 1e-3 and degrees(atan2(dx, dy)) >= lateral_threshold:
+            return True
+
+    return False
