@@ -210,12 +210,21 @@ const fpsVal = document.querySelector('#fps-val');
 let isCameraStreaming = false;
 let cameraHealthInterval = null;
 let fpsPollInterval = null;
+let zeroFpsStreak = 0;
 
 function setCameraStatus(state, message) {
   if (cameraStatus && cameraStatusText) {
     cameraStatus.className = `camera-status ${state}`;
     cameraStatusText.textContent = message;
   }
+}
+
+function reconnectCameraStream() {
+  if (!isCameraStreaming || !cameraStreamImg || !cameraUrlInput) return;
+  const baseUrl = (cameraUrlInput.value || '').trim();
+  if (!baseUrl) return;
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  cameraStreamImg.src = `${baseUrl}${sep}t=${Date.now()}`;
 }
 
 async function pollFps() {
@@ -238,6 +247,16 @@ async function pollFps() {
       const val = data.fps !== undefined ? data.fps : (data.streaming_fps !== undefined ? data.streaming_fps : null);
       if (val !== null && fpsVal) {
         fpsVal.textContent = Number(val).toFixed(1);
+      }
+      // If server reports active_clients == 0 or 0 FPS while we expect a live stream, auto-reconnect!
+      if (data.active_clients === 0 || (val !== null && Number(val) === 0)) {
+        zeroFpsStreak++;
+        if (zeroFpsStreak >= 3) {
+          zeroFpsStreak = 0;
+          reconnectCameraStream();
+        }
+      } else {
+        zeroFpsStreak = 0;
       }
     }
   } catch {
@@ -280,6 +299,12 @@ function startCamera() {
   }
 
   // Assign src to initiate MJPEG stream fetch
+  cameraStreamImg.onerror = () => {
+    if (isCameraStreaming) {
+      setCameraStatus('connecting', 'Đang kết nối lại...');
+      setTimeout(reconnectCameraStream, 1000);
+    }
+  };
   cameraStreamImg.src = url;
   isCameraStreaming = true;
 
