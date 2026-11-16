@@ -68,6 +68,9 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     Serial.println("[HTTP] Client connected to /stream");
     digitalWrite(LED_BUILTIN_PIN, LOW);
     g_is_client_connected = true;
+    frame_count = 0;
+    last_fps_calc_time = millis();
+    current_fps = 0.0;
 
     // Target up to 25 FPS = 40ms per frame budget (unlocked from 10 FPS cap)
     const unsigned long TARGET_FRAME_TIME_MS = 40;
