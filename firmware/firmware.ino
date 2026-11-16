@@ -89,8 +89,9 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             _jpg_buf_len = fb->len;
             _jpg_buf     = fb->buf;
         } else {
-            // Software JPEG: Quality 45 for fast CPU compression (~35ms) and reliable GC2145 delivery
-            bool ok = frame2jpg(fb, 45, &_jpg_buf, &_jpg_buf_len);
+            // Software JPEG: Quality 30 for ultra-fast, lightweight compression (~6-8 KB per frame)
+            // Low bandwidth, maximum FPS, while keeping human posture keypoints fully detectable for YOLOv8
+            bool ok = frame2jpg(fb, 30, &_jpg_buf, &_jpg_buf_len);
             esp_camera_fb_return(fb);
             fb = NULL;
             if (!ok) {
