@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 import threading
 import time
 from typing import Any
@@ -37,7 +38,10 @@ class VideoCaptureStream:
         self._http_response: Any | None = None
         self._latest_frame: Any | None = None
         self._last_frame_time: float = 0.0
-        self._lock = threading.Lock()
+        self._condition = threading.Condition()
+        self._lock = self._condition
+        self._frame_id: int = 0
+        self._last_read_id: int = -1
         self._running = False
         self._thread: threading.Thread | None = None
 
@@ -97,13 +101,26 @@ class VideoCaptureStream:
                     )
                     if frame is not None:
                         now = time.time()
-                        with self._lock:
+                        with self._condition:
                             self._latest_frame = frame
+                            self._frame_id += 1
                             self._last_frame_time = now
+                            self._condition.notify_all()
+            except (TimeoutError, socket.timeout) as exc:
+                now = time.time()
+                with self._condition:
+                    last_time = self._last_frame_time
+                if last_time > 0 and (now - last_time > 15.0):
+                    LOGGER.debug("HTTP stream read timed out (>15s): %s", exc)
+                    break
+                continue
             except Exception as exc:
                 LOGGER.debug("HTTP stream read error: %s", exc)
                 time.sleep(0.05)
                 break
+
+        with self._condition:
+            self._condition.notify_all()
 
     def _connect_cv(self) -> bool:
         """Open a video capture device or local file via OpenCV."""
@@ -140,29 +157,26 @@ class VideoCaptureStream:
                 return None
 
             if self.threaded:
-                # Wait briefly on initial warm-up for background worker to populate first frame
-                if self._latest_frame is None:
-                    start_wait = time.time()
-                    while time.time() - start_wait < 1.0:
-                        with self._lock:
-                            if self._latest_frame is not None:
-                                return self._latest_frame
-                        time.sleep(0.02)
+                with self._condition:
+                    # If background worker hasn't produced a fresh frame yet, wait up to 1.0s
+                    if self._latest_frame is None or self._frame_id == self._last_read_id:
+                        self._condition.wait(timeout=1.0)
 
-                with self._lock:
-                    frame = self._latest_frame
+                    now = time.time()
                     last_time = self._last_frame_time
+                    # If worker hasn't received any frame for > 15.0s, reconnect
+                    if last_time > 0 and (now - last_time > 15.0):
+                        LOGGER.warning("Video stream stale for >15s; reconnecting")
+                        self.close()
+                        if self._connect_http():
+                            time.sleep(0.05)
+                        return None
 
-                # If worker hasn't received a frame for > 8.0s, reconnect
-                now = time.time()
-                if last_time > 0 and (now - last_time > 8.0):
-                    LOGGER.warning("Video stream stale for >8s; reconnecting")
-                    self.close()
-                    if self._connect_http():
-                        time.sleep(0.05)
-                    return None
+                    if self._latest_frame is not None and self._frame_id != self._last_read_id:
+                        self._last_read_id = self._frame_id
+                        return self._latest_frame
 
-                return frame
+                return None
 
             # Non-threaded HTTP fallback
             if self._http_response is None:
@@ -204,6 +218,8 @@ class VideoCaptureStream:
 
     def close(self) -> None:
         self._running = False
+        with self._condition:
+            self._condition.notify_all()
         if self._thread is not None:
             self._thread.join(timeout=0.5)
             self._thread = None
@@ -216,6 +232,8 @@ class VideoCaptureStream:
         if self._capture is not None:
             self._capture.release()
             self._capture = None
-        with self._lock:
+        with self._condition:
             self._latest_frame = None
             self._last_frame_time = 0.0
+            self._frame_id = 0
+            self._last_read_id = -1

@@ -170,6 +170,7 @@ def run(
         while True:
             frame = capture.read()
             if frame is None:
+                time.sleep(0.01)
                 continue
 
             # 1. Harvest finished background AI inference without blocking video flow
