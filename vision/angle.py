@@ -110,7 +110,9 @@ def trunk_angle_from_keypoints(
     hip_l = keypoints.get("left_hip")
     hip_r = keypoints.get("right_hip")
     ear_mid = midpoint(keypoints.get("left_ear"), keypoints.get("right_ear"))
-    ear_any = ear_mid or _as_point(keypoints.get("left_ear")) or _as_point(keypoints.get("right_ear"))
+    ear_l = _as_point(keypoints.get("left_ear"))
+    ear_r = _as_point(keypoints.get("right_ear"))
+    ear_any = ear_mid or ear_l or ear_r
     nose = _as_point(keypoints.get("nose"))
     head = ear_mid or nose
 
@@ -125,7 +127,22 @@ def trunk_angle_from_keypoints(
 
     # Base 2D spine vector angle
     a_trunk = calculate_angle_vertical(shoulders, hips) if hips is not None else None
-    a_neck = calculate_angle_vertical(head, shoulders) if head is not None else None
+
+    # Cervical / Neck vector:
+    # 1. If both ears are visible, use ear midpoint to shoulder midpoint
+    # 2. If only one ear is visible (oblique or side view), use that ear to the ipsilateral shoulder
+    #    This eliminates camera mounting angle perspective error across all oblique angles (15° - 75°)
+    # 3. Fallback to head (nose/mid-ear) to shoulder midpoint if near shoulder or ears are occluded
+    if ear_mid is not None:
+        a_neck = calculate_angle_vertical(ear_mid, shoulders)
+    elif ear_r is not None and p_sh_r is not None:
+        a_neck = calculate_angle_vertical(ear_r, p_sh_r)
+    elif ear_l is not None and p_sh_l is not None:
+        a_neck = calculate_angle_vertical(ear_l, p_sh_l)
+    elif head is not None:
+        a_neck = calculate_angle_vertical(head, shoulders)
+    else:
+        a_neck = None
 
     # Determine view type:
     # 1. Side view: only one shoulder visible, or shoulder width in 2D is minimal
@@ -181,14 +198,13 @@ def trunk_angle_from_keypoints(
             nominal_head_ratio=nominal_head_ratio,
         )
 
-    # Head pitch detection in front view
+    # Head pitch detection across all camera angles
     pitch_angle = 0.0
-    if is_front_view and nose is not None and ear_any is not None and p_sh_l is not None and p_sh_r is not None:
-        if w_sh > 1e-3:
-            dy_nose = nose[1] - ear_any[1]
-            pitch_ratio = dy_nose / w_sh
-            if pitch_ratio > 0.12:
-                pitch_angle = min(50.0, (pitch_ratio - 0.12) * 120.0)
+    if nose is not None and ear_any is not None and w_sh > 1e-3:
+        dy_nose = nose[1] - ear_any[1]
+        pitch_ratio = dy_nose / w_sh
+        if pitch_ratio > 0.10:
+            pitch_angle = min(50.0, (pitch_ratio - 0.10) * 150.0)
 
     return max(base_angle, forward_angle, pitch_angle)
 

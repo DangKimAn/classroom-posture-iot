@@ -316,6 +316,55 @@ def test_foreshortening_evaluated_whenever_full_torso_visible_even_with_turned_h
     assert raw_label == "slouching"
 
 
+def test_oblique_seated_facing_forward_is_upright():
+    """Verify that a student sitting upright facing forward viewed from a 30° oblique camera is UPRIGHT."""
+    from angle import trunk_angle_from_keypoints, is_lateral_lean
+    from classifier import PostureClassifier
+
+    # Oblique 30° setup where student sits straight facing desk, hips occluded by desk
+    # Ear aligns vertically with ipsilateral shoulder (angle <= 15°)
+    oblique_30_upright = {
+        "nose": (479.9, 207.1),
+        "left_eye": (510.0, 152.8),
+        "right_eye": (416.7, 170.9),
+        "left_ear": None,
+        "right_ear": (322.4, 208.7),
+        "left_shoulder": (622.1, 336.7),
+        "right_shoulder": (270.3, 415.9),
+        "left_hip": None,
+        "right_hip": None,
+    }
+    angle = trunk_angle_from_keypoints(oblique_30_upright)
+    assert angle is not None
+    assert angle <= 15.0, f"Expected <= 15.0 (upright), got {angle}"
+
+    is_lateral = is_lateral_lean(oblique_30_upright)
+    clf = PostureClassifier(upright_max=15.0, slouching_min=25.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=is_lateral)
+    assert raw_label == "upright"
+
+
+def test_duplicate_poses_on_same_person_are_deduplicated():
+    """Verify that two overlapping duplicate poses on the same person (<60px apart) are deduplicated to 1 seat."""
+    from seat_assignment import assign_seats_dynamically
+    from pose_estimator import Pose
+
+    # Same person with 2 duplicate YOLO bounding boxes (X=310 and X=315)
+    pose_primary = Pose(
+        keypoints={"left_shoulder": (360.0, 150.0), "right_shoulder": (260.0, 150.0)},
+        confidence=0.88,
+    )
+    pose_duplicate = Pose(
+        keypoints={"left_shoulder": (365.0, 152.0), "right_shoulder": (265.0, 152.0)},
+        confidence=0.65,
+    )
+
+    assigned = assign_seats_dynamically([pose_duplicate, pose_primary], mode="auto")
+    assert len(assigned) == 1, f"Expected exactly 1 seat assigned, got {len(assigned)}"
+    assert assigned[0][0] == pose_primary
+    assert assigned[0][1] == "S01"
+
+
 def test_dynamic_seat_assignment_multiple_people():
     from seat_assignment import assign_seats_dynamically
     from pose_estimator import Pose

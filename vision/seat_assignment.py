@@ -67,11 +67,18 @@ def assign_seats_dynamically(
         else:
             invalid_poses.append(pose)
 
+    # Deduplicate overlapping poses belonging to the same person
+    # (Two distinct seated students cannot have reference points within 60px of each other)
+    deduped_with_pts: list[tuple[Any, tuple[float, float]]] = []
+    for pose, pt in sorted(valid_with_pts, key=lambda item: getattr(item[0], "confidence", 0.0), reverse=True):
+        if not any(abs(pt[0] - existing_pt[0]) < 60.0 for _, existing_pt in deduped_with_pts):
+            deduped_with_pts.append((pose, pt))
+
     # Sort left to right by horizontal coordinate
-    valid_with_pts.sort(key=lambda item: item[1][0])
+    deduped_with_pts.sort(key=lambda item: item[1][0])
 
     assigned: list[tuple[Any, str | None]] = []
-    for idx, (pose, _pt) in enumerate(valid_with_pts, start=1):
+    for idx, (pose, _pt) in enumerate(deduped_with_pts, start=1):
         seat_id = f"S{idx:02d}"
         assigned.append((pose, seat_id))
 

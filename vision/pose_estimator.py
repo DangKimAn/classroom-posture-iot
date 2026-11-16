@@ -45,7 +45,7 @@ class PoseEstimator:
 
     def infer(self, frame: Any) -> list[Pose]:
         """Return anonymous poses with low-confidence points set to ``None``."""
-        results = self._load_model()(frame, imgsz=self.imgsz, verbose=False)
+        results = self._load_model()(frame, imgsz=self.imgsz, iou=0.5, verbose=False)
         poses: list[Pose] = []
         for result in results:
             keypoints = getattr(result, "keypoints", None)
