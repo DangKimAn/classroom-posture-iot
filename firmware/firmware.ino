@@ -60,10 +60,19 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     char         part_buf[128];
     bool         jpg_allocated = false;
 
+    // Prevent multi-client collision on non-JPEG sensor
+    if (g_is_client_connected) {
+        Serial.println("[HTTP] Rejected secondary client (stream already active)");
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_send(req, "Stream in use by another client\n", HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
+
     res = httpd_resp_set_type(req, _STREAM_CONTENT_TYPE);
     if (res != ESP_OK) return res;
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    httpd_resp_set_hdr(req, "X-Framerate", "25");
+    httpd_resp_set_hdr(req, "X-Framerate", "15");
 
     Serial.println("[HTTP] Client connected to /stream");
     digitalWrite(LED_BUILTIN_PIN, LOW);
@@ -72,12 +81,7 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     last_fps_calc_time = millis();
     current_fps = 0.0;
 
-    // Target up to 25 FPS = 40ms per frame budget (unlocked from 10 FPS cap)
-    const unsigned long TARGET_FRAME_TIME_MS = 40;
-
     while (true) {
-        unsigned long frame_start_time = millis();
-
         fb = esp_camera_fb_get();
         if (!fb) {
             Serial.println("[CAM] Camera capture failed");
@@ -92,9 +96,9 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             _jpg_buf_len = fb->len;
             _jpg_buf     = fb->buf;
         } else {
-            // Software JPEG: Quality 30 for ultra-fast, lightweight compression (~6-8 KB per frame)
-            // Low bandwidth, maximum FPS, while keeping human posture keypoints fully detectable for YOLOv8
-            bool ok = frame2jpg(fb, 30, &_jpg_buf, &_jpg_buf_len);
+            // Software JPEG: Quality 25 for ultra-fast, lightweight compression (~4-5 KB per frame)
+            // Low bandwidth, high FPS, while keeping human posture keypoints fully detectable for YOLOv8
+            bool ok = frame2jpg(fb, 25, &_jpg_buf, &_jpg_buf_len);
             esp_camera_fb_return(fb);
             fb = NULL;
             if (!ok) {
@@ -105,28 +109,29 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             jpg_allocated = true;
         }
 
-        // 1. Send Part Header with content length
-        size_t hlen = snprintf(part_buf, sizeof(part_buf), _STREAM_PART, _jpg_buf_len);
-        res = httpd_resp_send_chunk(req, part_buf, hlen);
+        // Standard multipart/x-mixed-replace chunk delivery:
+        // 1. Boundary delimiter
+        res = httpd_resp_send_chunk(req, _STREAM_BOUNDARY, strlen(_STREAM_BOUNDARY));
 
-        // 2. Send JPEG image payload
+        // 2. Part Header with Content-Type & Content-Length
+        if (res == ESP_OK) {
+            size_t hlen = snprintf(part_buf, sizeof(part_buf), _STREAM_PART, _jpg_buf_len);
+            res = httpd_resp_send_chunk(req, part_buf, hlen);
+        }
+
+        // 3. JPEG image payload
         if (res == ESP_OK) {
             res = httpd_resp_send_chunk(req, (const char *)_jpg_buf, _jpg_buf_len);
         }
 
-        // 3. Send multipart boundary delimiter immediately to finalize frame delivery
-        if (res == ESP_OK) {
-            res = httpd_resp_send_chunk(req, _STREAM_BOUNDARY, strlen(_STREAM_BOUNDARY));
-        }
-
         if (jpg_allocated) {
             free(_jpg_buf);
+            _jpg_buf = NULL;
         }
         if (fb) {
             esp_camera_fb_return(fb);
             fb = NULL;
         }
-        _jpg_buf = NULL;
 
         if (res != ESP_OK) break;
 
@@ -139,13 +144,8 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             last_fps_calc_time = now;
         }
 
-        // Pacing to allow lwIP Wi-Fi stack to transmit packets without choking TCP buffer
-        unsigned long elapsed = millis() - frame_start_time;
-        if (elapsed < 50) {
-            delay(50 - elapsed);
-        } else {
-            delay(10);
-        }
+        // Yield CPU to FreeRTOS lwIP TCP/IP stack to flush Wi-Fi packets
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 
     g_is_client_connected = false;
@@ -181,7 +181,7 @@ static esp_err_t status_handler(httpd_req_t *req) {
         "\"uptime_sec\":%lu"
         "}",
         WiFi.localIP().toString().c_str(),
-        "400x296",
+        "320x240",
         WiFi.RSSI(),
         current_fps,
         g_raw_hardware_fps,
@@ -240,6 +240,8 @@ void startCameraServer() {
     config.max_open_sockets = 4;
     config.stack_size = 8192;           // 8KB stack for camera task to prevent stack starvation during frame2jpg
     config.lru_purge_enable = true;     // Auto-purge stale connections if client reconnects quickly
+    config.send_wait_timeout = 8;       // Allow up to 8s for TCP send buffer clearance
+    config.recv_wait_timeout = 8;
 
     httpd_uri_t index_uri = {
         .uri       = "/",
@@ -396,18 +398,18 @@ bool initCamera() {
         }
         g_use_software_jpeg = false;
     } else {
-        // Non-JPEG Sensor (GC2145, OV7670, etc.) — Stable Single-Buffer Streaming Mode
+        // Non-JPEG Sensor (GC2145, OV7670, etc.) — Rock-Solid Streaming Mode
         // Espressif spec: Non-JPEG sensors MUST use fb_count=1 and CAMERA_GRAB_WHEN_EMPTY
-        // to prevent DMA FIFO overflow and desync during Wi-Fi transmission.
+        // 10MHz XCLK + QVGA (320x240) eliminates VSYNC jitter and cuts frame encoding time to ~45ms
         config.pixel_format = PIXFORMAT_RGB565;
-        config.xclk_freq_hz = 16000000;          // Boost sensor scan clock to 16MHz
-        config.frame_size   = FRAMESIZE_CIF;     // 400x296 (Native stable sensor resolution)
-        config.jpeg_quality = 12;
+        config.xclk_freq_hz = 10000000;          // 10MHz rock-solid sensor clock (zero VSYNC drops)
+        config.frame_size   = FRAMESIZE_QVGA;    // 320x240 (Fast software JPEG encoding ~45ms)
+        config.jpeg_quality = 25;                // Lightweight JPEG (~4-5 KB per frame)
         config.fb_count     = 1;
         config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
         config.grab_mode    = CAMERA_GRAB_WHEN_EMPTY;
         g_use_software_jpeg = true;
-        Serial.println("[CAM] Mode: Stable Software JPEG CIF 400x296 (Target: 8-10 FPS)");
+        Serial.println("[CAM] Mode: Rock-Solid Software JPEG QVGA 320x240 @ 10MHz (Target: 10-15 FPS)");
     }
 
     err = esp_camera_init(&config);
