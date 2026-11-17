@@ -884,6 +884,31 @@ input {
   align-items: center;
   gap: 10px;
 }
+.btn-snapshot {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid #28374d;
+  background: #121c2b;
+  color: #a0b2cc;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: all 0.2s;
+}
+.btn-snapshot:hover {
+  background: #1c2c44;
+  border-color: #38bdf8;
+  color: #38bdf8;
+}
+.btn-snapshot.success {
+  background: rgba(16, 185, 129, 0.2) !important;
+  border-color: #10b981 !important;
+  color: #34d399 !important;
+}
 .btn-fullscreen {
   height: 26px;
   padding: 0 9px;
@@ -1085,6 +1110,33 @@ input {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+.camera-toast {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid #334155;
+  color: #f1f5f9;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  z-index: 50;
+  transition: opacity 0.25s, transform 0.25s;
+  white-space: nowrap;
+}
+.camera-toast.success {
+  border-color: #10b981;
+  color: #34d399;
+}
+.camera-toast.error {
+  border-color: #f43f5e;
+  color: #fda4af;
 }
 .camera-placeholder {
   display: flex;

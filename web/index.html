@@ -60,6 +60,7 @@
             </div>
             <div class="camera-heading-right">
               <span id="camera-fps-badge" class="badge-fps hidden"><strong id="fps-val">—</strong> FPS</span>
+              <button id="camera-snapshot-btn" type="button" class="btn-snapshot" title="Chụp ảnh và lưu vào clipboard (Ctrl+V để dán)" aria-label="Chụp ảnh và lưu vào clipboard">📸 Chụp ảnh</button>
               <button id="camera-fullscreen-btn" type="button" class="btn-fullscreen" title="Phóng to toàn màn hình" aria-label="Phóng to toàn màn hình">⛶ Phóng to</button>
               <div id="camera-status" class="camera-status stopped">
                 <span class="status-dot"></span>
@@ -88,6 +89,7 @@
               <p class="placeholder-desc">Chọn nguồn <strong>AI Vision (Khung xương)</strong> hoặc nhập URL rồi bấm <strong>Kết nối camera</strong> để xem trực tiếp.</p>
             </div>
             <img id="camera-stream-img" class="camera-stream-img hidden" alt="Luồng video trực tiếp từ ESP32-CAM">
+            <div id="camera-toast" class="camera-toast hidden" role="status" aria-live="polite"></div>
           </div>
           <div class="camera-footer">
             <span class="privacy-icon" aria-hidden="true">◇</span>

@@ -25,6 +25,14 @@ class _StreamHandler(BaseHTTPRequestHandler):
         """Suppress routine per-frame HTTP access logs."""
         pass
 
+    def do_OPTIONS(self) -> None:
+        """Handle CORS preflight requests."""
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.end_headers()
+
     def do_GET(self) -> None:
         if self.path in ("/video", "/stream"):
             self.send_response(200)
