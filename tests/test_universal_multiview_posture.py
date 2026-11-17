@@ -238,3 +238,58 @@ def test_oblique_single_hip_visible_upright_is_not_leaning():
     clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
     raw_label = clf.classify_raw(angle, is_lateral=is_lat)
     assert raw_label == "upright"
+
+
+def test_front_view_looking_straight_at_camera_is_upright():
+    """
+    CRITICAL USER SCENARIO:
+    When sitting facing the camera directly, head is upright and shoulders are level.
+    With realistic head-to-shoulder ratio (0.365 for nose, 0.461 for ear),
+    system must NOT produce artificial 43°-48° foreshortening slouch angle.
+    Posture must be classified as UPRIGHT (<= 15°).
+    """
+    kps_front_straight = {
+        "nose": (255.0, 421.0),
+        "right_ear": (141.0, 400.0),
+        "left_ear": None,
+        "left_shoulder": (322.0, 478.0),
+        "right_shoulder": (109.0, 522.0),
+        "left_hip": None,
+        "right_hip": None,
+    }
+    angle = trunk_angle_from_keypoints(kps_front_straight)
+    assert angle is not None
+    assert angle <= 15.0, f"Expected upright angle <= 15.0, got {angle}"
+
+    is_lat = is_lateral_lean(kps_front_straight)
+    assert not is_lat
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=is_lat)
+    assert raw_label == "upright"
+
+
+def test_classroom_writing_posture_with_straight_spine_is_upright():
+    """
+    CLASSROOM REQUIREMENT:
+    When student is writing an exam or taking notes:
+    Head tilts slightly down to focus on notebook/paper (nose ~15-20px below ears),
+    but spine is upright. This normal studying posture must NOT be flagged as slouching.
+    Must be classified as UPRIGHT.
+    """
+    kps_writing_exam = {
+        "nose": (250.0, 435.0),          # nose tilts 25px below ears to look at paper
+        "left_ear": (310.0, 410.0),
+        "right_ear": (190.0, 410.0),
+        "left_shoulder": (350.0, 500.0),
+        "right_shoulder": (150.0, 500.0), # level shoulders
+        "left_hip": (350.0, 780.0),       # upright torso ratio = 280/200 = 1.40
+        "right_hip": (150.0, 780.0),
+    }
+    angle = trunk_angle_from_keypoints(kps_writing_exam, ignore_head_pitch_slouch=True)
+    assert angle is not None
+    assert angle <= 15.0, f"Expected upright angle <= 15.0, got {angle}"
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=False)
+    assert raw_label == "upright"

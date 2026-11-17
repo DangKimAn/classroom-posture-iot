@@ -45,7 +45,9 @@ def estimate_forward_slouch_angle(
     hip_right: Sequence[float] | None = None,
     head_point: Sequence[float] | None = None,
     nominal_trunk_ratio: float = 1.38,
-    nominal_head_ratio: float = 0.48,
+    nominal_head_ratio: float = 0.44,
+    is_nose: bool = False,
+    ignore_head_pitch_slouch: bool = True,
 ) -> float:
     """
     Estimate forward slouch / flexion angle in degrees from 2D foreshortening in front view.
@@ -65,7 +67,7 @@ def estimate_forward_slouch_angle(
     sh_y = (p_sh_l[1] + p_sh_r[1]) / 2.0
     forward_angles: list[float] = []
 
-    # 1. Trunk foreshortening (shoulders to hips)
+    # 1. Trunk foreshortening (shoulders to hips) - detects genuine back hunching
     p_hip_l, p_hip_r = _as_point(hip_left), _as_point(hip_right)
     if p_hip_l is not None and p_hip_r is not None:
         hip_y = (p_hip_l[1] + p_hip_r[1]) / 2.0
@@ -77,7 +79,7 @@ def estimate_forward_slouch_angle(
             cos_phi = min(1.0, max(0.0, ratio / nominal_trunk_ratio))
             forward_angles.append(degrees(acos(cos_phi)))
 
-    # 2. Head drop / neck flexion (head to shoulder line)
+    # 2. Head drop / severe neck collapse (head to shoulder line)
     p_head = _as_point(head_point)
     if p_head is not None:
         h_head = sh_y - p_head[1]
@@ -85,7 +87,8 @@ def estimate_forward_slouch_angle(
             forward_angles.append(60.0)
         else:
             head_ratio = h_head / w_shoulder
-            cos_phi_head = min(1.0, max(0.0, head_ratio / nominal_head_ratio))
+            eff_nominal = (nominal_head_ratio * 0.75) if is_nose else nominal_head_ratio
+            cos_phi_head = min(1.0, max(0.0, head_ratio / eff_nominal))
             forward_angles.append(degrees(acos(cos_phi_head)))
 
     return max(forward_angles) if forward_angles else 0.0
@@ -223,9 +226,10 @@ def estimate_arm_slouch_angle(
 def trunk_angle_from_keypoints(
     keypoints: Mapping[str, Sequence[float] | None],
     nominal_trunk_ratio: float = 1.38,
-    nominal_head_ratio: float = 0.48,
+    nominal_head_ratio: float = 0.44,
     arm_trunk_ratio_min: float = 1.25,
     enable_arm_slouch_detection: bool = True,
+    ignore_head_pitch_slouch: bool = True,
 ) -> float | None:
     """
     Compute trunk angle from shoulder and hip keypoints across all camera angles.
@@ -245,7 +249,7 @@ def trunk_angle_from_keypoints(
     ear_r = _as_point(keypoints.get("right_ear"))
     ear_any = ear_mid or ear_l or ear_r
     nose = _as_point(keypoints.get("nose"))
-    head = ear_mid or nose
+    head = ear_mid or ear_any or nose
 
     p_sh_l, p_sh_r = _as_point(sh_l), _as_point(sh_r)
     p_hip_l, p_hip_r = _as_point(hip_l), _as_point(hip_r)
@@ -334,6 +338,7 @@ def trunk_angle_from_keypoints(
         dy_sh < 0.35 and w_sh > 1e-3
     )
     if (is_front_view or has_full_torso) and p_sh_l is not None and p_sh_r is not None and w_sh > 1e-3:
+        is_nose_point = (ear_any is None and nose is not None)
         forward_angle = estimate_forward_slouch_angle(
             sh_left=p_sh_l,
             sh_right=p_sh_r,
@@ -342,15 +347,20 @@ def trunk_angle_from_keypoints(
             head_point=head or nose,
             nominal_trunk_ratio=nominal_trunk_ratio,
             nominal_head_ratio=nominal_head_ratio,
+            is_nose=is_nose_point,
+            ignore_head_pitch_slouch=ignore_head_pitch_slouch,
         )
 
-    # Head pitch detection across all camera angles
+    # Head pitch detection across all camera angles:
+    # In classroom, writing tilts nose slightly down (pitch_ratio <= 0.15), which is normal.
+    # When head drops severely toward desk (pitch_ratio > 0.18, e.g. sleeping), detect as slouching.
     pitch_angle = 0.0
     if nose is not None and ear_any is not None and w_sh > 1e-3:
         dy_nose = nose[1] - ear_any[1]
         pitch_ratio = dy_nose / w_sh
-        if pitch_ratio > 0.10:
-            pitch_angle = min(50.0, (pitch_ratio - 0.10) * 150.0)
+        pitch_thresh = 0.18 if ignore_head_pitch_slouch else 0.10
+        if pitch_ratio > pitch_thresh:
+            pitch_angle = min(50.0, (pitch_ratio - pitch_thresh) * 200.0)
 
     # Arm-based forward slouch detection when head is occluded (Scenario B)
     arm_slouch_angle = 0.0
