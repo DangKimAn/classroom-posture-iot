@@ -107,6 +107,8 @@ def _process_ai_frame(
     geom_config = config.get("posture_geometry", {})
     nom_trunk = float(geom_config.get("nominal_trunk_ratio", 1.38))
     nom_head = float(geom_config.get("nominal_head_ratio", 0.48))
+    arm_min = float(geom_config.get("arm_trunk_ratio_min", 1.25))
+    enable_arm = bool(geom_config.get("enable_arm_slouch_detection", True))
 
     annotated_poses: list[dict[str, Any]] = []
     for pose, seat_id in assigned_poses:
@@ -114,6 +116,8 @@ def _process_ai_frame(
             pose.keypoints,
             nominal_trunk_ratio=nom_trunk,
             nominal_head_ratio=nom_head,
+            arm_trunk_ratio_min=arm_min,
+            enable_arm_slouch_detection=enable_arm,
         )
         is_lateral = is_lateral_lean(pose.keypoints)
         classifier_key = seat_id or "unassigned"

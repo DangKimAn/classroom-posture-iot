@@ -91,10 +91,141 @@ def estimate_forward_slouch_angle(
     return max(forward_angles) if forward_angles else 0.0
 
 
+def detect_visibility_scenario(keypoints: Mapping[str, Sequence[float] | None]) -> str:
+    """
+    Classify keypoint visibility scenario:
+    - 'desk_occluded': Hips are occluded (e.g. by desk/screen), upper body/head visible.
+    - 'head_occluded': Head (nose, ears) is out-of-frame / occluded, shoulders & hips visible.
+    - 'full_upper_body': Both head and hips are visible.
+    - 'partial': Insufficient points to evaluate.
+    """
+    has_sh = _as_point(keypoints.get("left_shoulder")) is not None or _as_point(keypoints.get("right_shoulder")) is not None
+    has_hip = _as_point(keypoints.get("left_hip")) is not None or _as_point(keypoints.get("right_hip")) is not None
+    has_head = (
+        _as_point(keypoints.get("nose")) is not None or
+        _as_point(keypoints.get("left_ear")) is not None or
+        _as_point(keypoints.get("right_ear")) is not None
+    )
+
+    if not has_sh:
+        return "partial"
+    if has_head and not has_hip:
+        return "desk_occluded"
+    if has_hip and not has_head:
+        return "head_occluded"
+    if has_head and has_hip:
+        return "full_upper_body"
+    return "partial"
+
+
+def detect_body_view_angle(keypoints: Mapping[str, Sequence[float] | None]) -> str:
+    """
+    Classify 2D body viewing angle from keypoints (0° - 180°):
+    - 'front': 0° - 20° direct front view.
+    - 'oblique': 25° - 65° front three-quarters view.
+    - 'side': 70° - 110° lateral profile view.
+    - 'oblique_back': 115° - 155° rear three-quarters view.
+    - 'back': 160° - 180° direct rear view.
+    """
+    p_sh_l = _as_point(keypoints.get("left_shoulder"))
+    p_sh_r = _as_point(keypoints.get("right_shoulder"))
+    nose = _as_point(keypoints.get("nose"))
+    ear_l = _as_point(keypoints.get("left_ear"))
+    ear_r = _as_point(keypoints.get("right_ear"))
+
+    if not p_sh_l or not p_sh_r:
+        return "side"
+
+    w_sh = math.hypot(p_sh_r[0] - p_sh_l[0], p_sh_r[1] - p_sh_l[1])
+    if w_sh < 25.0:
+        return "side"
+
+    dy_sh = abs(p_sh_r[1] - p_sh_l[1]) / w_sh
+
+    # If nose is visible: Front half of circle (0° - 90°)
+    if nose is not None:
+        mid_sh_x = (p_sh_l[0] + p_sh_r[0]) / 2.0
+        nose_offset = abs(nose[0] - mid_sh_x) / w_sh
+        if nose_offset < 0.20 and dy_sh < 0.25:
+            return "front"
+        return "oblique"
+
+    # If nose is not visible: Back half of circle (90° - 180°) or head occluded
+    if ear_l is not None and ear_r is not None:
+        if dy_sh < 0.25:
+            return "back"
+        return "oblique_back"
+
+    if ear_l is not None or ear_r is not None:
+        return "oblique_back"
+
+    # When all head points are missing (head occluded scenario)
+    return "oblique" if dy_sh > 0.15 else "front"
+
+
+def estimate_arm_slouch_angle(
+    keypoints: Mapping[str, Sequence[float] | None],
+    arm_trunk_ratio_min: float = 1.25,
+) -> float:
+    """
+    Estimate forward slouch / flexion angle from arm geometry when head is occluded (Scenario B).
+
+    Detects:
+    1. Lap slump / Hands-on-knees: Wrists drop to or below hip level in a forward slumped posture.
+    2. Foreshortening of torso relative to upper arm (humerus) length.
+    """
+    sh_l = _as_point(keypoints.get("left_shoulder"))
+    sh_r = _as_point(keypoints.get("right_shoulder"))
+    hip_l = _as_point(keypoints.get("left_hip"))
+    hip_r = _as_point(keypoints.get("right_hip"))
+    wri_l = _as_point(keypoints.get("left_wrist"))
+    wri_r = _as_point(keypoints.get("right_wrist"))
+    elb_l = _as_point(keypoints.get("left_elbow"))
+    elb_r = _as_point(keypoints.get("right_elbow"))
+
+    if not sh_l or not sh_r or not hip_l or not hip_r:
+        return 0.0
+
+    sh_y = (sh_l[1] + sh_r[1]) / 2.0
+    hip_y = (hip_l[1] + hip_r[1]) / 2.0
+    h_torso = hip_y - sh_y
+    w_sh = math.hypot(sh_r[0] - sh_l[0], sh_r[1] - sh_l[1])
+    if w_sh <= 1e-3 or h_torso <= 1e-3:
+        return 0.0
+
+    angles: list[float] = []
+
+    # 1. Wrists dropping to or below hip level (lap slump / hands-on-knees)
+    wrists = [w for w in (wri_l, wri_r) if w is not None]
+    if wrists:
+        lowest_wrist_y = max(w[1] for w in wrists)
+        if lowest_wrist_y >= hip_y - 15.0:
+            wrist_drop = (lowest_wrist_y - (hip_y - 15.0)) / w_sh
+            angles.append(min(60.0, 25.0 + wrist_drop * 40.0))
+
+    # 2. Upper arm length comparison (foreshortening of torso relative to humerus)
+    arms: list[float] = []
+    if elb_l:
+        arms.append(math.hypot(elb_l[0] - sh_l[0], elb_l[1] - sh_l[1]))
+    if elb_r:
+        arms.append(math.hypot(elb_r[0] - sh_r[0], elb_r[1] - sh_r[1]))
+    if arms:
+        l_arm = max(arms)
+        if l_arm > 1e-3:
+            arm_ratio = h_torso / l_arm
+            if arm_ratio < arm_trunk_ratio_min:
+                cos_phi = min(1.0, max(0.0, arm_ratio / arm_trunk_ratio_min))
+                angles.append(degrees(acos(cos_phi)))
+
+    return max(angles) if angles else 0.0
+
+
 def trunk_angle_from_keypoints(
     keypoints: Mapping[str, Sequence[float] | None],
     nominal_trunk_ratio: float = 1.38,
     nominal_head_ratio: float = 0.48,
+    arm_trunk_ratio_min: float = 1.25,
+    enable_arm_slouch_detection: bool = True,
 ) -> float | None:
     """
     Compute trunk angle from shoulder and hip keypoints across all camera angles.
@@ -206,7 +337,12 @@ def trunk_angle_from_keypoints(
         if pitch_ratio > 0.10:
             pitch_angle = min(50.0, (pitch_ratio - 0.10) * 150.0)
 
-    return max(base_angle, forward_angle, pitch_angle)
+    # Arm-based forward slouch detection when head is occluded (Scenario B)
+    arm_slouch_angle = 0.0
+    if enable_arm_slouch_detection and head is None:
+        arm_slouch_angle = estimate_arm_slouch_angle(keypoints, arm_trunk_ratio_min=arm_trunk_ratio_min)
+
+    return max(base_angle, forward_angle, pitch_angle, arm_slouch_angle)
 
 
 def is_lateral_lean(keypoints: Mapping[str, Sequence[float] | None], lateral_threshold: float = 12.0) -> bool:
@@ -226,6 +362,11 @@ def is_lateral_lean(keypoints: Mapping[str, Sequence[float] | None], lateral_thr
         is_oblique_or_side = (ear_l is None or ear_r is None or abs(facing_dx) > 20.0)
         # When bowing head down to read/write in oblique view, nose drops significantly below ear (>15px)
         if is_oblique_or_side and dy_nose > 15.0:
+            return False
+
+    # When head is occluded and arm-based forward slouch is detected (lap slump), it is forward slouching
+    if nose is None and ear_any is None:
+        if estimate_arm_slouch_angle(keypoints) >= 25.0:
             return False
 
     if sh_l is not None and sh_r is not None:
