@@ -104,9 +104,17 @@ def _process_ai_frame(
 
     assigned_poses = assign_seats_dynamically(poses, mode=seat_mode, regions=seat_regions)
 
+    geom_config = config.get("posture_geometry", {})
+    nom_trunk = float(geom_config.get("nominal_trunk_ratio", 1.25))
+    nom_head = float(geom_config.get("nominal_head_ratio", 0.46))
+
     annotated_poses: list[dict[str, Any]] = []
     for pose, seat_id in assigned_poses:
-        angle = trunk_angle_from_keypoints(pose.keypoints)
+        angle = trunk_angle_from_keypoints(
+            pose.keypoints,
+            nominal_trunk_ratio=nom_trunk,
+            nominal_head_ratio=nom_head,
+        )
         is_lateral = is_lateral_lean(pose.keypoints)
         classifier_key = seat_id or "unassigned"
         classifier = classifiers.setdefault(

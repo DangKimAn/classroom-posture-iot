@@ -7,6 +7,9 @@ classifier:
   leaning_min: 20.0
   slouching_min: 25.0
   smoothing_window: 3
+posture_geometry:
+  nominal_trunk_ratio: 1.25
+  nominal_head_ratio: 0.46
 publisher:
   interval_seconds: 1.0
   publish_on_change: true

@@ -44,8 +44,8 @@ def estimate_forward_slouch_angle(
     hip_left: Sequence[float] | None = None,
     hip_right: Sequence[float] | None = None,
     head_point: Sequence[float] | None = None,
-    nominal_trunk_ratio: float = 1.18,
-    nominal_head_ratio: float = 0.42,
+    nominal_trunk_ratio: float = 1.25,
+    nominal_head_ratio: float = 0.46,
 ) -> float:
     """
     Estimate forward slouch / flexion angle in degrees from 2D foreshortening in front view.
@@ -93,8 +93,8 @@ def estimate_forward_slouch_angle(
 
 def trunk_angle_from_keypoints(
     keypoints: Mapping[str, Sequence[float] | None],
-    nominal_trunk_ratio: float = 1.18,
-    nominal_head_ratio: float = 0.42,
+    nominal_trunk_ratio: float = 1.25,
+    nominal_head_ratio: float = 0.46,
 ) -> float | None:
     """
     Compute trunk angle from shoulder and hip keypoints across all camera angles.

@@ -365,6 +365,28 @@ def test_duplicate_poses_on_same_person_are_deduplicated():
     assert assigned[0][1] == "S01"
 
 
+def test_configurable_nominal_ratios_boost_slouch_sensitivity():
+    """Verify that raising nominal_trunk_ratio to 1.25 increases sensitivity so ratio=1.10 triggers slouching."""
+    from angle import trunk_angle_from_keypoints, is_lateral_lean
+    from classifier import PostureClassifier
+
+    # Torso ratio H/W = 110 / 100 = 1.10 (slightly hunched)
+    mild_slouch = {
+        "left_shoulder": (450.0, 150.0),
+        "right_shoulder": (350.0, 150.0),   # W_shoulder = 100
+        "left_hip": (450.0, 260.0),        # H_torso = 110 (ratio = 1.10)
+        "right_hip": (350.0, 260.0),
+    }
+    # With nominal_trunk_ratio=1.25, cos(phi) = 1.10 / 1.25 = 0.88 -> phi = 28.36° >= 25°
+    angle = trunk_angle_from_keypoints(mild_slouch, nominal_trunk_ratio=1.25)
+    assert angle is not None
+    assert angle >= 25.0, f"Expected >= 25.0 from tightened ratio, got {angle}"
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=25.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=False)
+    assert raw_label == "slouching"
+
+
 def test_dynamic_seat_assignment_multiple_people():
     from seat_assignment import assign_seats_dynamically
     from pose_estimator import Pose
