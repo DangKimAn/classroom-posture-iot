@@ -163,10 +163,11 @@ def run(
     stream: bool = False,
     stream_host: str = "0.0.0.0",
     stream_port: int = 8081,
+    source: str | None = None,
 ) -> None:
     """Process frames indefinitely with non-blocking async AI inference pipeline."""
     model_config = config["model"]
-    capture = VideoCaptureStream()
+    capture = VideoCaptureStream(source=source)
     estimator = PoseEstimator(
         model_name=model_config["name"],
         keypoint_confidence=model_config["keypoint_confidence"],
@@ -254,6 +255,7 @@ def run(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.yaml"))
+    parser.add_argument("--source", type=str, default=None, help="Video source (e.g. 0 for webcam, file path, or stream URL)")
     parser.add_argument("--debug", action="store_true", help="Enable debug logging and stream server")
     parser.add_argument("--stream", action="store_true", help="Enable embedded MJPEG streaming server")
     parser.add_argument("--stream-host", type=str, default="0.0.0.0", help="MJPEG stream host (default: 0.0.0.0)")
@@ -266,6 +268,7 @@ def main() -> None:
         stream=args.stream,
         stream_host=args.stream_host,
         stream_port=args.stream_port,
+        source=args.source,
     )
 
 
