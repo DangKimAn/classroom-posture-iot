@@ -48,6 +48,7 @@ def estimate_forward_slouch_angle(
     nominal_head_ratio: float = 0.44,
     is_nose: bool = False,
     ignore_head_pitch_slouch: bool = True,
+    is_oblique: bool = False,
 ) -> float:
     """
     Estimate forward slouch / flexion angle in degrees from 2D foreshortening in front view.
@@ -69,14 +70,24 @@ def estimate_forward_slouch_angle(
 
     # 1. Trunk foreshortening (shoulders to hips) - detects genuine back hunching
     p_hip_l, p_hip_r = _as_point(hip_left), _as_point(hip_right)
+    hip_y = None
     if p_hip_l is not None and p_hip_r is not None:
         hip_y = (p_hip_l[1] + p_hip_r[1]) / 2.0
+    elif p_hip_l is not None:
+        hip_y = p_hip_l[1]
+    elif p_hip_r is not None:
+        hip_y = p_hip_r[1]
+
+    if hip_y is not None:
         h_trunk = hip_y - sh_y
         if h_trunk <= 0:
             forward_angles.append(90.0)
         else:
             ratio = h_trunk / w_shoulder
-            cos_phi = min(1.0, max(0.0, ratio / nominal_trunk_ratio))
+            # In oblique view (~30°-60° yaw), 2D shoulder width projects narrower (~cos(yaw) ~ 0.77),
+            # which artificially inflates 2D h_trunk / w_shoulder. Compensate nominal ratio by 1.30 (1 / 0.77).
+            eff_nominal_trunk = (nominal_trunk_ratio * 1.30) if is_oblique else nominal_trunk_ratio
+            cos_phi = min(1.0, max(0.0, ratio / eff_nominal_trunk))
             forward_angles.append(degrees(acos(cos_phi)))
 
     # 2. Head drop / severe neck collapse (head to shoulder line)
@@ -337,6 +348,7 @@ def trunk_angle_from_keypoints(
         p_hip_l is not None and p_hip_r is not None and
         dy_sh < 0.35 and w_sh > 1e-3
     )
+    is_oblique = (not is_front_view and not is_side_view)
     if (is_front_view or has_full_torso) and p_sh_l is not None and p_sh_r is not None and w_sh > 1e-3:
         is_nose_point = (ear_any is None and nose is not None)
         forward_angle = estimate_forward_slouch_angle(
@@ -349,6 +361,7 @@ def trunk_angle_from_keypoints(
             nominal_head_ratio=nominal_head_ratio,
             is_nose=is_nose_point,
             ignore_head_pitch_slouch=ignore_head_pitch_slouch,
+            is_oblique=is_oblique,
         )
 
     # Head pitch detection across all camera angles:

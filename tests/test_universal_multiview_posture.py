@@ -293,3 +293,38 @@ def test_classroom_writing_posture_with_straight_spine_is_upright():
     clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
     raw_label = clf.classify_raw(angle, is_lateral=False)
     assert raw_label == "upright"
+
+
+def test_oblique_hunching_slouch_detected_with_yaw_compensation():
+    """
+    CRITICAL USER SCENARIO:
+    When sitting rotated at ~45° (oblique view) with a hunched back (from user photo 3e6c9f73.jpg):
+    Shoulder width is depth-foreshortened (112.4px vs 143.5px front).
+    With yaw compensation, the hunched torso is properly detected as SLOUCHING (angle >= 20.0°).
+    """
+    kps_oblique_hunched = {
+        "nose": (176.93, 75.65),
+        "left_eye": (193.59, 60.75),
+        "right_eye": (166.46, 62.58),
+        "left_ear": (229.73, 68.42),
+        "right_ear": None,
+        "left_shoulder": (275.60, 151.95),
+        "right_shoulder": (163.15, 152.29),
+        "left_elbow": (278.55, 273.02),
+        "right_elbow": (152.65, 256.45),
+        "left_wrist": (199.23, 364.50),
+        "right_wrist": (106.95, 318.39),
+        "left_hip": (253.13, 342.44),
+        "right_hip": (177.62, 329.92),
+    }
+
+    angle = trunk_angle_from_keypoints(kps_oblique_hunched)
+    assert angle is not None
+    assert angle >= 20.0, f"Expected slouching angle >= 20.0, got {angle}"
+
+    is_lat = is_lateral_lean(kps_oblique_hunched)
+    assert not is_lat, "Sagittal hunching in oblique view should not be lateral lean"
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=is_lat)
+    assert raw_label == "slouching"
