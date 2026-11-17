@@ -92,7 +92,7 @@ function renderEvents(items) {
     const row = document.createElement('article');
     row.className = `event-row posture-${event.label}`;
     const marker = document.createElement('span'); marker.className = 'event-marker';
-    marker.textContent = event.label === 'upright' ? '✓' : event.label === 'unknown' ? '?' : '↗';
+    marker.textContent = event.label === 'upright' ? '↗' : event.label === 'slouching' ? '⌁' : event.label === 'leaning' ? '◒' : '?';
     const body = document.createElement('div'); body.className = 'event-body';
     const top = document.createElement('div'); top.className = 'event-topline';
     const label = document.createElement('strong'); label.textContent = labelText[event.label] || event.label;

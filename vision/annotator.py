@@ -28,12 +28,12 @@ SKELETON_PAIRS = (
     ("right_ear", "right_eye"),
 )
 
-# Colors in BGR format
+# Colors in BGR format - synchronized with dashboard top summary bars
 COLOR_MAP = {
-    "upright": (80, 210, 60),      # Bright Green
-    "slouching": (60, 90, 240),    # Bright Red-Orange
-    "leaning": (30, 180, 255),     # Amber / Orange
-    "unknown": (160, 160, 160),    # Neutral Gray
+    "upright": (255, 162, 88),     # Blue (--blue #58a2ff)
+    "slouching": (255, 124, 189),  # Violet (--violet #bd7cff)
+    "leaning": (161, 217, 40),     # Green (--green #28d9a1)
+    "unknown": (57, 189, 255),     # Amber (--amber #ffbd39)
 }
 
 

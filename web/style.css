@@ -381,8 +381,8 @@ input {
 }
 .posture-upright .seat-icon,
 .posture-upright .event-marker {
-  color: var(--green);
-  background: #12312d;
+  color: var(--blue);
+  background: #12243d;
 }
 .posture-slouching .seat-icon,
 .posture-slouching .event-marker {
@@ -391,13 +391,13 @@ input {
 }
 .posture-leaning .seat-icon,
 .posture-leaning .event-marker {
-  color: var(--amber);
-  background: #302716;
+  color: var(--green);
+  background: #12312d;
 }
 .posture-unknown .seat-icon,
 .posture-unknown .event-marker {
-  color: #a1aec2;
-  background: #202b3a;
+  color: var(--amber);
+  background: #302716;
 }
 .empty-state {
   grid-column: 1/-1;
@@ -546,17 +546,21 @@ input {
   border-radius: 9px;
   background: #111a27;
 }
-.event-row.posture-leaning {
-  border-color: #493917;
-  background: #1b1914;
+.event-row.posture-upright {
+  border-color: #1e3a5f;
+  background: #0f1927;
 }
 .event-row.posture-slouching {
   border-color: #39264b;
   background: #1a1520;
 }
-.event-row.posture-upright {
+.event-row.posture-leaning {
   border-color: #1d443d;
   background: #111d1d;
+}
+.event-row.posture-unknown {
+  border-color: #493917;
+  background: #1b1914;
 }
 .event-marker {
   width: 26px;
@@ -609,16 +613,19 @@ input {
   display: block;
   height: 100%;
   border-radius: 99px;
-  background: #41cda0;
+  background: var(--blue);
 }
-.posture-leaning .confidence-track span {
-  background: #f0b63f;
+.posture-upright .confidence-track span {
+  background: var(--blue);
 }
 .posture-slouching .confidence-track span {
-  background: #b579e7;
+  background: var(--violet);
+}
+.posture-leaning .confidence-track span {
+  background: var(--green);
 }
 .posture-unknown .confidence-track span {
-  background: #8798af;
+  background: var(--amber);
 }
 .empty-inline {
   display: grid;
