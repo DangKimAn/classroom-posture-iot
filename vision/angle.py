@@ -44,11 +44,12 @@ def estimate_forward_slouch_angle(
     hip_left: Sequence[float] | None = None,
     hip_right: Sequence[float] | None = None,
     head_point: Sequence[float] | None = None,
-    nominal_trunk_ratio: float = 1.38,
+    nominal_trunk_ratio: float = 1.40,
     nominal_head_ratio: float = 0.44,
     is_nose: bool = False,
     ignore_head_pitch_slouch: bool = True,
     is_oblique: bool = False,
+    nose_offset: float = 0.0,
 ) -> float:
     """
     Estimate forward slouch / flexion angle in degrees from 2D foreshortening in front view.
@@ -84,9 +85,15 @@ def estimate_forward_slouch_angle(
             forward_angles.append(90.0)
         else:
             ratio = h_trunk / w_shoulder
-            # In oblique view (~30°-60° yaw), 2D shoulder width projects narrower (~cos(yaw) ~ 0.77),
-            # which artificially inflates 2D h_trunk / w_shoulder. Compensate nominal ratio by 1.30 (1 / 0.77).
-            eff_nominal_trunk = (nominal_trunk_ratio * 1.30) if is_oblique else nominal_trunk_ratio
+            # In oblique view (~30°-60° yaw), 2D shoulder width projects narrower (~cos(yaw)).
+            # Scale multiplier dynamically with nose_offset (yaw indicator):
+            # for direct front (offset <= 0.15): mult = 1.0 (nom = 1.40).
+            # for oblique (offset 0.20 - 0.50): mult scales up to ~1.65 (nom up to ~2.31).
+            if is_oblique:
+                eff_mult = 1.0 + min(0.65, max(0.20, (nose_offset - 0.15) * 2.1))
+            else:
+                eff_mult = 1.0
+            eff_nominal_trunk = nominal_trunk_ratio * eff_mult
             cos_phi = min(1.0, max(0.0, ratio / eff_nominal_trunk))
             forward_angles.append(degrees(acos(cos_phi)))
 
@@ -98,8 +105,9 @@ def estimate_forward_slouch_angle(
             forward_angles.append(60.0)
         else:
             head_ratio = h_head / w_shoulder
-            eff_nominal = (nominal_head_ratio * 0.75) if is_nose else nominal_head_ratio
-            cos_phi_head = min(1.0, max(0.0, head_ratio / eff_nominal))
+            base_nom_head = (nominal_head_ratio * 0.75) if is_nose else nominal_head_ratio
+            eff_nominal_head = (base_nom_head * 1.50) if is_oblique else base_nom_head
+            cos_phi_head = min(1.0, max(0.0, head_ratio / eff_nominal_head))
             forward_angles.append(degrees(acos(cos_phi_head)))
 
     return max(forward_angles) if forward_angles else 0.0
@@ -236,7 +244,7 @@ def estimate_arm_slouch_angle(
 
 def trunk_angle_from_keypoints(
     keypoints: Mapping[str, Sequence[float] | None],
-    nominal_trunk_ratio: float = 1.38,
+    nominal_trunk_ratio: float = 1.40,
     nominal_head_ratio: float = 0.44,
     arm_trunk_ratio_min: float = 1.25,
     enable_arm_slouch_detection: bool = True,
@@ -313,13 +321,16 @@ def trunk_angle_from_keypoints(
 
     # 2. Front view: both shoulders visible, shoulder line relatively level, head centered
     is_front_view = False
+    nose_offset = 0.0
     if not is_side_view and p_sh_l is not None and p_sh_r is not None:
         mid_sh_x = (p_sh_l[0] + p_sh_r[0]) / 2.0
         p_nose = nose or head
         if p_nose is not None:
             nose_offset = abs(p_nose[0] - mid_sh_x) / w_sh
-            if nose_offset < 0.35 and dy_sh < 0.35:
+            if nose_offset < 0.25 and dy_sh < 0.25:
                 is_front_view = True
+        elif dy_sh < 0.15:
+            is_front_view = True
 
     # Compute base angle depending on view:
     if is_side_view:
@@ -362,6 +373,7 @@ def trunk_angle_from_keypoints(
             is_nose=is_nose_point,
             ignore_head_pitch_slouch=ignore_head_pitch_slouch,
             is_oblique=is_oblique,
+            nose_offset=nose_offset,
         )
 
     # Head pitch detection across all camera angles:

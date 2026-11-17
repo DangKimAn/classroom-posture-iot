@@ -8,7 +8,7 @@ classifier:
   slouching_min: 20.0
   smoothing_window: 3
 posture_geometry:
-  nominal_trunk_ratio: 1.38
+  nominal_trunk_ratio: 1.40
   nominal_head_ratio: 0.44
   arm_trunk_ratio_min: 1.25
   enable_arm_slouch_detection: true
