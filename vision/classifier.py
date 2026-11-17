@@ -18,8 +18,8 @@ class PostureClassifier:
         leaning_min: float = 20.0,
         window_size: int = 5,
     ) -> None:
-        if not 0 <= upright_max <= leaning_min <= slouching_min:
-            raise ValueError("Thresholds must satisfy 0 <= upright <= leaning <= slouching")
+        if not (0 <= upright_max <= leaning_min and 0 <= upright_max <= slouching_min):
+            raise ValueError("Thresholds must satisfy 0 <= upright <= min(leaning, slouching)")
         if window_size < 1:
             raise ValueError("window_size must be positive")
         self.upright_max = upright_max
