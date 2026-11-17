@@ -207,3 +207,34 @@ def test_scenario_c_back_view_180_degrees():
     angle_hunched = trunk_angle_from_keypoints(kps_back_hunched)
     assert angle_hunched is not None
     assert angle_hunched >= 25.0
+
+
+def test_oblique_single_hip_visible_upright_is_not_leaning():
+    """
+    CRITICAL TEST CASE:
+    When seated at an oblique 45° angle, camera sees both shoulders but only ONE hip (front hip).
+    Connecting mid-shoulder to single front hip creates false diagonal lean (26°).
+    With ipsilateral trunk vector, angle is 5.07° and correctly classified as UPRIGHT.
+    """
+    kps_oblique_single_hip = {
+        "nose": (177.5, 36.0),
+        "left_eye": (181.0, 26.1),
+        "right_eye": (169.0, 26.3),
+        "left_ear": None,
+        "right_ear": (147.3, 28.8),
+        "left_shoulder": (186.7, 71.7),
+        "right_shoulder": (115.8, 95.3),
+        "left_hip": (200.0, 221.6),
+        "right_hip": None,
+    }
+
+    angle = trunk_angle_from_keypoints(kps_oblique_single_hip)
+    assert angle is not None
+    assert angle <= 15.0, f"Expected upright angle <= 15.0, got {angle}"
+
+    is_lat = is_lateral_lean(kps_oblique_single_hip)
+    assert not is_lat, "Should not be detected as lateral lean"
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
+    raw_label = clf.classify_raw(angle, is_lateral=is_lat)
+    assert raw_label == "upright"

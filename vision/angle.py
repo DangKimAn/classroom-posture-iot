@@ -250,14 +250,29 @@ def trunk_angle_from_keypoints(
     p_sh_l, p_sh_r = _as_point(sh_l), _as_point(sh_r)
     p_hip_l, p_hip_r = _as_point(hip_l), _as_point(hip_r)
 
-    shoulders = midpoint(sh_l, sh_r) or p_sh_r or p_sh_l
-    hips = midpoint(hip_l, hip_r) or p_hip_r or p_hip_l
+    # Base 2D spine vector angle:
+    # 1. If both hips are visible, use mid-shoulder to mid-hip
+    # 2. If only one hip is visible (oblique/side view where far hip is occluded),
+    #    use ipsilateral shoulder to ipsilateral hip to avoid artificial diagonal skew!
+    if p_hip_l is not None and p_hip_r is not None:
+        shoulders = midpoint(sh_l, sh_r) or p_sh_r or p_sh_l
+        hips = midpoint(hip_l, hip_r)
+        a_trunk = calculate_angle_vertical(shoulders, hips)
+    elif p_hip_l is not None and p_sh_l is not None:
+        a_trunk = calculate_angle_vertical(p_sh_l, p_hip_l)
+        shoulders = p_sh_l
+        hips = p_hip_l
+    elif p_hip_r is not None and p_sh_r is not None:
+        a_trunk = calculate_angle_vertical(p_sh_r, p_hip_r)
+        shoulders = p_sh_r
+        hips = p_hip_r
+    else:
+        shoulders = midpoint(sh_l, sh_r) or p_sh_r or p_sh_l
+        hips = p_hip_r or p_hip_l
+        a_trunk = calculate_angle_vertical(shoulders, hips) if hips is not None else None
 
     if shoulders is None:
         return None
-
-    # Base 2D spine vector angle
-    a_trunk = calculate_angle_vertical(shoulders, hips) if hips is not None else None
 
     # Cervical / Neck vector:
     # 1. If both ears are visible, use ear midpoint to shoulder midpoint
@@ -354,8 +369,10 @@ def is_lateral_lean(keypoints: Mapping[str, Sequence[float] | None], lateral_thr
     ear_r = _as_point(keypoints.get("right_ear"))
     ear_any = ear_l or ear_r
 
-    # If the head is pitched down forward (sagittal slouch/flexion), this is forward slouching,
-    # not lateral lean, even if perspective makes the 2D shoulder line appear tilted in oblique view.
+    # In front view, 2D shoulder line tilt directly indicates lateral lean (asymmetry).
+    # In oblique or side view, 2D shoulder line is naturally tilted due to 3D depth perspective (depth foreshortening),
+    # so lateral lean must be determined by the spinal vector relative to the hips.
+    is_oblique_or_side = False
     if nose is not None and ear_any is not None:
         dy_nose = nose[1] - ear_any[1]
         facing_dx = nose[0] - ear_any[0]
@@ -363,13 +380,19 @@ def is_lateral_lean(keypoints: Mapping[str, Sequence[float] | None], lateral_thr
         # When bowing head down to read/write in oblique view, nose drops significantly below ear (>15px)
         if is_oblique_or_side and dy_nose > 15.0:
             return False
+    elif (ear_l is not None) ^ (ear_r is not None):
+        # Exactly one ear is visible -> oblique or side profile view
+        is_oblique_or_side = True
+    elif sh_l is None or sh_r is None:
+        # Only one shoulder visible -> profile side view
+        is_oblique_or_side = True
 
     # When head is occluded and arm-based forward slouch is detected (lap slump), it is forward slouching
     if nose is None and ear_any is None:
         if estimate_arm_slouch_angle(keypoints) >= 25.0:
             return False
 
-    if sh_l is not None and sh_r is not None:
+    if not is_oblique_or_side and sh_l is not None and sh_r is not None:
         dx = abs(sh_r[0] - sh_l[0])
         dy = abs(sh_r[1] - sh_l[1])
         if dx > 1e-3:
@@ -377,14 +400,27 @@ def is_lateral_lean(keypoints: Mapping[str, Sequence[float] | None], lateral_thr
             if shoulder_tilt >= lateral_threshold:
                 return True
 
-    # Check lateral coronal offset between shoulders and hips
+    # Check lateral coronal offset between shoulders and hips:
+    # 1. If both hips are visible, compare mid-shoulder with mid-hip
+    # 2. If only one hip is visible (oblique view), compare with its ipsilateral shoulder
     hip_l = _as_point(keypoints.get("left_hip"))
     hip_r = _as_point(keypoints.get("right_hip"))
-    sh = midpoint(sh_l, sh_r) or sh_r or sh_l
-    hip = midpoint(hip_l, hip_r) or hip_r or hip_l
-    if sh is not None and hip is not None:
-        dx = abs(sh[0] - hip[0])
-        dy = abs(sh[1] - hip[1])
+    if hip_l is not None and hip_r is not None:
+        sh = midpoint(sh_l, sh_r) or sh_r or sh_l
+        hip = midpoint(hip_l, hip_r)
+        if sh is not None and hip is not None:
+            dx = abs(sh[0] - hip[0])
+            dy = abs(sh[1] - hip[1])
+            if dy > 1e-3 and degrees(atan2(dx, dy)) >= lateral_threshold:
+                return True
+    elif hip_l is not None and sh_l is not None:
+        dx = abs(sh_l[0] - hip_l[0])
+        dy = abs(sh_l[1] - hip_l[1])
+        if dy > 1e-3 and degrees(atan2(dx, dy)) >= lateral_threshold:
+            return True
+    elif hip_r is not None and sh_r is not None:
+        dx = abs(sh_r[0] - hip_r[0])
+        dy = abs(sh_r[1] - hip_r[1])
         if dy > 1e-3 and degrees(atan2(dx, dy)) >= lateral_threshold:
             return True
 

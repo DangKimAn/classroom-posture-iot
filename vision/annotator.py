@@ -132,9 +132,22 @@ def draw_annotations(
                 cv2.circle(frame, (int(pt[0]), int(pt[1])), dot_outer, (255, 255, 255), -1, cv2.LINE_AA)
                 cv2.circle(frame, (int(pt[0]), int(pt[1])), dot_inner, color, -1, cv2.LINE_AA)
 
-        # Draw trunk vector (Mid-Shoulder or visible shoulder to Mid-Hip or visible hip)
-        sh_pt = midpoint(keypoints.get("left_shoulder"), keypoints.get("right_shoulder")) or keypoints.get("right_shoulder") or keypoints.get("left_shoulder")
-        hip_pt = midpoint(keypoints.get("left_hip"), keypoints.get("right_hip")) or keypoints.get("right_hip") or keypoints.get("left_hip")
+        # Draw trunk vector (Mid-Shoulder to Mid-Hip if both visible, or ipsilateral side if one hip visible)
+        kp_sh_l, kp_sh_r = keypoints.get("left_shoulder"), keypoints.get("right_shoulder")
+        kp_hip_l, kp_hip_r = keypoints.get("left_hip"), keypoints.get("right_hip")
+        if kp_hip_l is not None and kp_hip_r is not None:
+            sh_pt = midpoint(kp_sh_l, kp_sh_r) or kp_sh_r or kp_sh_l
+            hip_pt = midpoint(kp_hip_l, kp_hip_r)
+        elif kp_hip_l is not None and kp_sh_l is not None:
+            sh_pt = kp_sh_l
+            hip_pt = kp_hip_l
+        elif kp_hip_r is not None and kp_sh_r is not None:
+            sh_pt = kp_sh_r
+            hip_pt = kp_hip_r
+        else:
+            sh_pt = midpoint(kp_sh_l, kp_sh_r) or kp_sh_r or kp_sh_l
+            hip_pt = kp_hip_l or kp_hip_r
+
         if sh_pt is not None and hip_pt is not None:
             p_sh = (int(sh_pt[0]), int(sh_pt[1]))
             p_hp = (int(hip_pt[0]), int(hip_pt[1]))
