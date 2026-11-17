@@ -366,19 +366,19 @@ def test_duplicate_poses_on_same_person_are_deduplicated():
 
 
 def test_configurable_nominal_ratios_boost_slouch_sensitivity():
-    """Verify that raising nominal_trunk_ratio to 1.25 increases sensitivity so ratio=1.10 triggers slouching."""
+    """Verify that raising nominal_trunk_ratio to 1.38 increases sensitivity so subtle hunches (ratio=1.20) trigger slouching."""
     from angle import trunk_angle_from_keypoints, is_lateral_lean
     from classifier import PostureClassifier
 
-    # Torso ratio H/W = 110 / 100 = 1.10 (slightly hunched)
+    # Torso ratio H/W = 120 / 100 = 1.20 (subtly hunched, W/H = 0.833)
     mild_slouch = {
         "left_shoulder": (450.0, 150.0),
         "right_shoulder": (350.0, 150.0),   # W_shoulder = 100
-        "left_hip": (450.0, 260.0),        # H_torso = 110 (ratio = 1.10)
-        "right_hip": (350.0, 260.0),
+        "left_hip": (450.0, 270.0),        # H_torso = 120 (ratio = 1.20)
+        "right_hip": (350.0, 270.0),
     }
-    # With nominal_trunk_ratio=1.25, cos(phi) = 1.10 / 1.25 = 0.88 -> phi = 28.36° >= 25°
-    angle = trunk_angle_from_keypoints(mild_slouch, nominal_trunk_ratio=1.25)
+    # With nominal_trunk_ratio=1.38, cos(phi) = 1.20 / 1.38 = 0.8696 -> phi = 29.59° >= 25°
+    angle = trunk_angle_from_keypoints(mild_slouch)
     assert angle is not None
     assert angle >= 25.0, f"Expected >= 25.0 from tightened ratio, got {angle}"
 

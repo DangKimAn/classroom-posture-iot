@@ -105,8 +105,8 @@ def _process_ai_frame(
     assigned_poses = assign_seats_dynamically(poses, mode=seat_mode, regions=seat_regions)
 
     geom_config = config.get("posture_geometry", {})
-    nom_trunk = float(geom_config.get("nominal_trunk_ratio", 1.25))
-    nom_head = float(geom_config.get("nominal_head_ratio", 0.46))
+    nom_trunk = float(geom_config.get("nominal_trunk_ratio", 1.38))
+    nom_head = float(geom_config.get("nominal_head_ratio", 0.48))
 
     annotated_poses: list[dict[str, Any]] = []
     for pose, seat_id in assigned_poses:
