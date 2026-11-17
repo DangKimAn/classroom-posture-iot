@@ -381,8 +381,8 @@ input {
 }
 .posture-upright .seat-icon,
 .posture-upright .event-marker {
-  color: var(--blue);
-  background: #12243d;
+  color: var(--green);
+  background: #12312d;
 }
 .posture-slouching .seat-icon,
 .posture-slouching .event-marker {
@@ -391,8 +391,8 @@ input {
 }
 .posture-leaning .seat-icon,
 .posture-leaning .event-marker {
-  color: var(--green);
-  background: #12312d;
+  color: var(--blue);
+  background: #12243d;
 }
 .posture-unknown .seat-icon,
 .posture-unknown .event-marker {
@@ -547,16 +547,16 @@ input {
   background: #111a27;
 }
 .event-row.posture-upright {
-  border-color: #1e3a5f;
-  background: #0f1927;
+  border-color: #1d443d;
+  background: #111d1d;
 }
 .event-row.posture-slouching {
   border-color: #39264b;
   background: #1a1520;
 }
 .event-row.posture-leaning {
-  border-color: #1d443d;
-  background: #111d1d;
+  border-color: #1e3a5f;
+  background: #0f1927;
 }
 .event-row.posture-unknown {
   border-color: #493917;
@@ -613,16 +613,16 @@ input {
   display: block;
   height: 100%;
   border-radius: 99px;
-  background: var(--blue);
+  background: var(--green);
 }
 .posture-upright .confidence-track span {
-  background: var(--blue);
+  background: var(--green);
 }
 .posture-slouching .confidence-track span {
   background: var(--violet);
 }
 .posture-leaning .confidence-track span {
-  background: var(--green);
+  background: var(--blue);
 }
 .posture-unknown .confidence-track span {
   background: var(--amber);

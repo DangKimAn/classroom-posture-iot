@@ -30,10 +30,10 @@ SKELETON_PAIRS = (
 
 # Colors in BGR format - synchronized with dashboard top summary bars
 COLOR_MAP = {
-    "upright": (255, 162, 88),     # Blue (--blue #58a2ff)
-    "slouching": (255, 124, 189),  # Violet (--violet #bd7cff)
-    "leaning": (161, 217, 40),     # Green (--green #28d9a1)
-    "unknown": (57, 189, 255),     # Amber (--amber #ffbd39)
+    "upright": (161, 217, 40),     # Green (--green #28d9a1) - Thẳng là Xanh lá!
+    "slouching": (255, 124, 189),  # Violet (--violet #bd7cff) - Cúi là Tím!
+    "leaning": (255, 162, 88),     # Blue (--blue #58a2ff) - Nghiêng là Xanh dương!
+    "unknown": (57, 189, 255),     # Amber (--amber #ffbd39) - Chưa xác định là Vàng cam!
 }
 
 
