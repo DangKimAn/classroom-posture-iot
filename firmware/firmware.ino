@@ -244,7 +244,7 @@ void startCameraServer() {
     config.max_open_sockets = 4;
     config.stack_size = 8192;           // 8KB stack for camera task to prevent stack starvation during frame2jpg
     config.lru_purge_enable = true;     // Auto-purge stale connections if client reconnects quickly
-    config.send_wait_timeout = 8;       // Allow up to 8s for TCP send buffer clearance
+    config.send_wait_timeout = 15;      // Allow up to 15s for TCP send buffer clearance
     config.recv_wait_timeout = 8;
 
     httpd_uri_t index_uri = {
