@@ -76,6 +76,8 @@ class VideoCaptureStream:
             sock.sendall(req.encode("ascii"))
             sock.settimeout(6.0)
             self._http_socket = sock
+            # Bound the initial wait too, in case the camera accepts TCP without sending frames.
+            self._last_frame_time = time.time()
             LOGGER.info("Connected to HTTP video stream: %s", self.source)
             self._running = True
             if self.threaded:

@@ -11,6 +11,9 @@ from vision.angle import (
     detect_visibility_scenario,
     detect_body_view_angle,
     estimate_arm_slouch_angle,
+    posture_signal_components,
+    calculate_profile_head_forward_ratio,
+    view_specific_features,
     trunk_angle_from_keypoints,
     is_lateral_lean,
 )
@@ -149,6 +152,21 @@ def test_scenario_b_head_occluded_upright_hands_on_desk():
     assert raw_label == "upright"
 
 
+@pytest.mark.parametrize("wrist_y", [188.5, 192.0, 198.0])
+def test_head_occluded_upright_with_wrist_near_hip(wrist_y):
+    keypoints = {
+        "left_shoulder": (258.5, 28.5),
+        "right_shoulder": (141.5, 29.5),
+        "left_hip": (240.5, 192.5),
+        "right_hip": (160.0, 191.5),
+        "left_elbow": (280.0, 104.5),
+        "right_elbow": (118.0, 110.0),
+        "right_wrist": (102.0, wrist_y),
+    }
+    assert estimate_arm_slouch_angle(keypoints) == 0.0
+    assert PostureClassifier().classify_raw(trunk_angle_from_keypoints(keypoints)) == "upright"
+
+
 def test_scenario_a_desk_occluded_oblique_and_front():
     """Verify desk occlusion: upright sitting is upright, head drop to desk is slouching."""
     # Oblique upright (ears align with near shoulder)
@@ -207,6 +225,23 @@ def test_scenario_c_back_view_180_degrees():
     angle_hunched = trunk_angle_from_keypoints(kps_back_hunched)
     assert angle_hunched is not None
     assert angle_hunched >= 25.0
+
+
+@pytest.mark.parametrize("visible_side", ["left", "right"])
+def test_frontal_foreshortening_requires_both_hips(visible_side):
+    keypoints = {
+        "nose": (430.0, 28.0),
+        "left_shoulder": (555.0, 165.0),
+        "right_shoulder": (270.0, 165.0),
+        "left_hip": (613.0, 462.0),
+        "right_hip": (328.0, 462.0),
+    }
+    assert trunk_angle_from_keypoints(keypoints) >= 40.0
+
+    hidden_side = "right" if visible_side == "left" else "left"
+    keypoints[f"{hidden_side}_hip"] = None
+
+    assert trunk_angle_from_keypoints(keypoints) == pytest.approx(11.05, abs=0.05)
 
 
 def test_oblique_single_hip_visible_upright_is_not_leaning():
@@ -363,3 +398,123 @@ def test_oblique_hunching_slouch_detected_user_photo_d79b0b89():
     clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
     raw_label = clf.classify_raw(angle, is_lateral=is_lat)
     assert raw_label == "slouching"
+
+
+def test_profile_single_side_uses_four_explainable_signals():
+    """Profile view should expose trunk, neck, head-forward, and arm evidence."""
+    keypoints = {
+        "left_shoulder": (140.0, 100.0),
+        "right_shoulder": None,
+        "left_hip": (100.0, 220.0),
+        "right_hip": None,
+        "left_ear": (150.0, 110.0),
+        "right_ear": None,
+        "nose": (160.0, 100.0),
+        "left_elbow": (170.0, 155.0),
+        "left_wrist": (180.0, 240.0),
+        "right_elbow": None,
+        "right_wrist": None,
+    }
+
+    signals = posture_signal_components(keypoints)
+
+    assert signals["trunk_angle"] == pytest.approx(18.435, abs=0.01)
+    assert signals["head_shoulder_angle"] is not None
+    assert signals["head_forward_ratio"] == pytest.approx(50 / 120, abs=0.001)
+    assert signals["arm_support_angle"] >= 25.0
+    assert signals["composite_angle"] is not None
+    assert signals["composite_angle"] >= signals["trunk_angle"]
+    assert signals["composite_angle"] >= signals["arm_support_angle"]
+
+
+def test_profile_head_forward_ratio_requires_complete_points():
+    assert calculate_profile_head_forward_ratio((10, 20), (15, 15), (10, 50), (10, 150)) == pytest.approx(0.0)
+    assert calculate_profile_head_forward_ratio((80, 40), (90, 35), (60, 100), (40, 240)) > 0.18
+
+
+def test_profile_single_side_arm_signal_works_without_head():
+    keypoints = {
+        "left_shoulder": (100.0, 100.0),
+        "left_hip": (100.0, 220.0),
+        "left_elbow": (130.0, 155.0),
+        "left_wrist": (140.0, 240.0),
+        "right_shoulder": None,
+        "right_hip": None,
+        "right_elbow": None,
+        "right_wrist": None,
+        "nose": None,
+        "left_ear": None,
+        "right_ear": None,
+    }
+
+    assert estimate_arm_slouch_angle(keypoints) >= 25.0
+
+
+@pytest.mark.parametrize(
+    ("keypoints", "expected_view"),
+    [
+        (
+            {
+                "nose": (300.0, 80.0),
+                "left_shoulder": (350.0, 160.0),
+                "right_shoulder": (250.0, 160.0),
+                "left_hip": (350.0, 340.0),
+                "right_hip": (250.0, 340.0),
+            },
+            "front",
+        ),
+        (
+            {
+                "nose": (350.0, 90.0),
+                "left_shoulder": (320.0, 160.0),
+                "right_shoulder": None,
+                "left_hip": (300.0, 340.0),
+                "right_hip": None,
+            },
+            "side",
+        ),
+        (
+            {
+                "nose": None,
+                "left_ear": (260.0, 90.0),
+                "right_ear": (340.0, 90.0),
+                "left_shoulder": (250.0, 160.0),
+                "right_shoulder": (350.0, 160.0),
+                "left_hip": (250.0, 340.0),
+                "right_hip": (350.0, 340.0),
+            },
+            "back",
+        ),
+    ],
+)
+def test_view_specific_features_cover_front_side_and_back(keypoints, expected_view):
+    features = view_specific_features(keypoints)
+    assert features["view"] == expected_view
+    assert features["visible_shoulders"] >= 1
+    assert features["visible_hips"] >= 1
+    if expected_view != "side":
+        assert features["torso_ratio"] is not None
+
+
+def test_oblique_upright_does_not_promote_normal_head_or_arm_geometry():
+    """A 45-degree upright pose must not be promoted by profile-only signals."""
+    keypoints = {
+        "nose": (190.0, 80.0),
+        "left_ear": (180.0, 82.0),
+        "right_ear": None,
+        "left_shoulder": (160.0, 100.0),
+        "right_shoulder": (80.0, 110.0),
+        "left_hip": (160.0, 220.0),
+        "right_hip": (80.0, 230.0),
+        "left_elbow": (180.0, 160.0),
+        "left_wrist": (190.0, 235.0),
+        "right_elbow": (60.0, 165.0),
+        "right_wrist": (50.0, 240.0),
+    }
+
+    signals = posture_signal_components(keypoints)
+
+    assert signals["view"] == "oblique"
+    assert signals["arm_support_angle"] == 0.0
+    assert signals["composite_angle"] is not None
+    assert signals["composite_angle"] <= 15.0

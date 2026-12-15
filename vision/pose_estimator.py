@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any
 
 
@@ -12,12 +13,17 @@ class Pose:
 
     keypoints: dict[str, tuple[float, float] | None]
     confidence: float
+    keypoint_confidences: dict[str, float] | None = None
 
 
 COCO_POINTS = {
     0: "nose", 1: "left_eye", 2: "right_eye", 3: "left_ear", 4: "right_ear",
     5: "left_shoulder", 6: "right_shoulder", 11: "left_hip", 12: "right_hip",
 }
+ARM_POINTS = {
+    7: "left_elbow", 8: "right_elbow", 9: "left_wrist", 10: "right_wrist",
+}
+UPPER_BODY_POINTS = COCO_POINTS | ARM_POINTS
 
 
 class PoseEstimator:
@@ -57,13 +63,104 @@ class PoseEstimator:
                 confidences = confidence_rows[index] if index < len(confidence_rows) else []
                 selected: dict[str, tuple[float, float] | None] = {}
                 usable_confidences: list[float] = []
-                for point_index, point_name in COCO_POINTS.items():
+                for point_index, point_name in UPPER_BODY_POINTS.items():
                     confidence = float(confidences[point_index]) if point_index < len(confidences) else 0.0
                     if point_index < len(row) and confidence >= self.keypoint_confidence:
                         selected[point_name] = (float(row[point_index][0]), float(row[point_index][1]))
-                        usable_confidences.append(confidence)
+                        if point_index in COCO_POINTS:
+                            usable_confidences.append(confidence)
                     else:
                         selected[point_name] = None
-                poses.append(Pose(selected, sum(usable_confidences) / len(usable_confidences) if usable_confidences else 0.0))
+                poses.append(Pose(
+                    selected,
+                    sum(usable_confidences) / len(usable_confidences) if usable_confidences else 0.0,
+                    {name: float(confidences[index]) if index < len(confidences) else 0.0
+                     for index, name in UPPER_BODY_POINTS.items()},
+                ))
         return poses
+
+
+def prepare_keypoints_for_geometry(
+    pose: Pose,
+    hip_min_confidence: float = 0.60,
+    profile_nose_offset: float = 0.55,
+    near_profile_nose_offset: float = 0.35,
+    single_side_min_confidence: float = 0.70,
+    single_side_max_trunk_angle: float = 55.0,
+    single_side_min_trunk_length: float = 20.0,
+) -> Pose:
+    """Reject unreliable hip pairs before geometry uses their midpoint.
+
+    In a profile view the far hip is often hallucinated on the thigh or chair.
+    Keep the hip on the side indicated by the nose direction so the angle code
+    falls back to its ipsilateral shoulder-hip measurement.
+    """
+    keypoints = dict(pose.keypoints)
+    confidences = pose.keypoint_confidences or {}
+    for name in ("left_hip", "right_hip"):
+        if keypoints.get(name) is not None and confidences.get(name, pose.confidence) < hip_min_confidence:
+            keypoints[name] = None
+
+    left_hip, right_hip = keypoints.get("left_hip"), keypoints.get("right_hip")
+    left_shoulder, right_shoulder = keypoints.get("left_shoulder"), keypoints.get("right_shoulder")
+    nose = keypoints.get("nose")
+    if left_shoulder is not None and right_shoulder is not None and nose is not None:
+        shoulder_width = ((right_shoulder[0] - left_shoulder[0]) ** 2 + (right_shoulder[1] - left_shoulder[1]) ** 2) ** 0.5
+        if shoulder_width > 1e-3:
+            shoulder_mid_x = (left_shoulder[0] + right_shoulder[0]) / 2.0
+            nose_offset = abs(nose[0] - shoulder_mid_x) / shoulder_width
+            profile_like = nose_offset >= min(profile_nose_offset, near_profile_nose_offset)
+        else:
+            profile_like = True
+    else:
+        profile_like = left_shoulder is None or right_shoulder is None
+
+    # In a side/near-profile view, keep one high-confidence shoulder-hip pair.
+    # This prevents a hallucinated far-side hip/shoulder on a chair or arm from
+    # creating a diagonal trunk vector.
+    if profile_like and (left_shoulder is not None or right_shoulder is not None):
+        side_data = {
+            "left": (keypoints.get("left_shoulder"), keypoints.get("left_hip")),
+            "right": (keypoints.get("right_shoulder"), keypoints.get("right_hip")),
+        }
+        valid_sides: dict[str, tuple[float, float]] = {}
+        for side, (shoulder, hip) in side_data.items():
+            shoulder_conf = confidences.get(f"{side}_shoulder", 0.0)
+            hip_conf = confidences.get(f"{side}_hip", 0.0)
+            if shoulder is None or hip is None:
+                continue
+            if min(shoulder_conf, hip_conf) < single_side_min_confidence:
+                continue
+            dx = float(hip[0]) - float(shoulder[0])
+            dy = float(hip[1]) - float(shoulder[1])
+            length = math.hypot(dx, dy)
+            if length < single_side_min_trunk_length:
+                continue
+            angle = math.degrees(math.atan2(abs(dx), abs(dy)))
+            if angle <= single_side_max_trunk_angle:
+                valid_sides[side] = (min(shoulder_conf, hip_conf), angle)
+
+        selected_side: str | None = None
+        if valid_sides:
+            shoulder_mid_x = None
+            if left_shoulder is not None and right_shoulder is not None:
+                shoulder_mid_x = (left_shoulder[0] + right_shoulder[0]) / 2.0
+            if nose is not None and shoulder_mid_x is not None:
+                preferred = "left" if nose[0] < shoulder_mid_x else "right"
+                if preferred in valid_sides:
+                    selected_side = preferred
+                # Do not silently use the far side when the side indicated by
+                # the face is low-confidence or geometrically invalid.
+            else:
+                selected_side = max(valid_sides, key=lambda side: valid_sides[side][0])
+
+        if selected_side is not None:
+            other_side = "right" if selected_side == "left" else "left"
+            keypoints[f"{other_side}_shoulder"] = None
+            keypoints[f"{other_side}_hip"] = None
+        else:
+            keypoints["left_hip"] = None
+            keypoints["right_hip"] = None
+
+    return Pose(keypoints, pose.confidence, confidences)
 

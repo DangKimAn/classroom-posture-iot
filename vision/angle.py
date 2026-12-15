@@ -27,6 +27,25 @@ def midpoint(first: Sequence[float] | None, second: Sequence[float] | None) -> P
     return ((first_point[0] + second_point[0]) / 2, (first_point[1] + second_point[1]) / 2)
 
 
+def _trunk_points(
+    keypoints: Mapping[str, Sequence[float] | None],
+) -> tuple[Point | None, Point | None]:
+    """Select shoulder and hip points for the visible body side."""
+    shoulder_left = _as_point(keypoints.get("left_shoulder"))
+    shoulder_right = _as_point(keypoints.get("right_shoulder"))
+    hip_left = _as_point(keypoints.get("left_hip"))
+    hip_right = _as_point(keypoints.get("right_hip"))
+
+    if hip_left is not None and hip_right is not None:
+        return midpoint(shoulder_left, shoulder_right) or shoulder_right or shoulder_left, midpoint(hip_left, hip_right)
+    if hip_left is not None and shoulder_left is not None:
+        return shoulder_left, hip_left
+    if hip_right is not None and shoulder_right is not None:
+        return shoulder_right, hip_right
+    shoulder = midpoint(shoulder_left, shoulder_right) or shoulder_right or shoulder_left
+    return shoulder, hip_left or hip_right
+
+
 def calculate_angle_vertical(top_point: Sequence[float] | None, bottom_point: Sequence[float] | None) -> float | None:
     """Return the unsigned angle between a segment and image vertical, in degrees."""
     top, bottom = _as_point(top_point), _as_point(bottom_point)
@@ -36,6 +55,96 @@ def calculate_angle_vertical(top_point: Sequence[float] | None, bottom_point: Se
     if dx == 0 and dy == 0:
         return None
     return degrees(atan2(abs(dx), abs(dy)))
+
+
+def calculate_profile_head_forward_ratio(
+    head_point: Sequence[float] | None,
+    nose_point: Sequence[float] | None,
+    shoulder_point: Sequence[float] | None,
+    hip_point: Sequence[float] | None,
+) -> float:
+    """Return forward head displacement normalized by torso height in profile view."""
+    head = _as_point(head_point)
+    nose = _as_point(nose_point)
+    shoulder = _as_point(shoulder_point)
+    hip = _as_point(hip_point)
+    if head is None or nose is None or shoulder is None or hip is None:
+        return 0.0
+    torso_height = abs(hip[1] - shoulder[1])
+    if torso_height <= 1e-3:
+        return 0.0
+    facing_direction = 1.0 if nose[0] >= shoulder[0] else -1.0
+    return ((head[0] - hip[0]) * facing_direction) / torso_height
+
+
+def _distance(first: Point | None, second: Point | None) -> float | None:
+    """Return Euclidean distance between two points, or ``None`` if missing."""
+    if first is None or second is None:
+        return None
+    return math.hypot(second[0] - first[0], second[1] - first[1])
+
+
+def view_specific_features(
+    keypoints: Mapping[str, Sequence[float] | None],
+) -> dict[str, float | int | str | None]:
+    """Extract normalized features that remain useful across camera views."""
+    shoulder_left = _as_point(keypoints.get("left_shoulder"))
+    shoulder_right = _as_point(keypoints.get("right_shoulder"))
+    hip_left = _as_point(keypoints.get("left_hip"))
+    hip_right = _as_point(keypoints.get("right_hip"))
+    nose = _as_point(keypoints.get("nose"))
+    ear_left = _as_point(keypoints.get("left_ear"))
+    ear_right = _as_point(keypoints.get("right_ear"))
+    head = midpoint(ear_left, ear_right) or ear_left or ear_right or nose
+    shoulder, hip = _trunk_points(keypoints)
+
+    shoulder_width = _distance(shoulder_left, shoulder_right)
+    torso_height = _distance(shoulder, hip)
+    shoulder_tilt = None
+    if shoulder_left is not None and shoulder_right is not None:
+        shoulder_tilt = degrees(atan2(
+            abs(shoulder_right[1] - shoulder_left[1]),
+            abs(shoulder_right[0] - shoulder_left[0]),
+        ))
+
+    head_drop_ratio = None
+    if nose is not None and head is not None and shoulder_width and shoulder_width > 1e-3:
+        head_drop_ratio = (nose[1] - head[1]) / shoulder_width
+
+    torso_ratio = None
+    if torso_height is not None and shoulder_width and shoulder_width > 1e-3:
+        torso_ratio = torso_height / shoulder_width
+
+    forward_ratio = calculate_profile_head_forward_ratio(head, nose, shoulder, hip)
+
+    wrists = [_as_point(keypoints.get(name)) for name in ("left_wrist", "right_wrist")]
+    wrists = [point for point in wrists if point is not None]
+    wrist_drop_ratio = None
+    if wrists and hip is not None and torso_height and torso_height > 1e-3:
+        wrist_drop_ratio = max(point[1] - hip[1] for point in wrists) / torso_height
+
+    upper_arms = []
+    for side in ("left", "right"):
+        shoulder_point = _as_point(keypoints.get(f"{side}_shoulder"))
+        elbow_point = _as_point(keypoints.get(f"{side}_elbow"))
+        length = _distance(shoulder_point, elbow_point)
+        if length is not None and length > 1e-3:
+            upper_arms.append(length)
+    arm_torso_ratio = None
+    if torso_height is not None and upper_arms:
+        arm_torso_ratio = torso_height / max(upper_arms)
+
+    return {
+        "view": detect_body_view_angle(keypoints),
+        "shoulder_tilt_angle": shoulder_tilt,
+        "torso_ratio": torso_ratio,
+        "head_drop_ratio": head_drop_ratio,
+        "head_forward_ratio": forward_ratio,
+        "wrist_drop_ratio": wrist_drop_ratio,
+        "arm_torso_ratio": arm_torso_ratio,
+        "visible_shoulders": int(shoulder_left is not None) + int(shoulder_right is not None),
+        "visible_hips": int(hip_left is not None) + int(hip_right is not None),
+    }
 
 
 def estimate_forward_slouch_angle(
@@ -69,17 +178,10 @@ def estimate_forward_slouch_angle(
     sh_y = (p_sh_l[1] + p_sh_r[1]) / 2.0
     forward_angles: list[float] = []
 
-    # 1. Trunk foreshortening (shoulders to hips) - detects genuine back hunching
+    # A single hip supports a same-side angle, but cannot locate the hip midpoint.
     p_hip_l, p_hip_r = _as_point(hip_left), _as_point(hip_right)
-    hip_y = None
     if p_hip_l is not None and p_hip_r is not None:
         hip_y = (p_hip_l[1] + p_hip_r[1]) / 2.0
-    elif p_hip_l is not None:
-        hip_y = p_hip_l[1]
-    elif p_hip_r is not None:
-        hip_y = p_hip_r[1]
-
-    if hip_y is not None:
         h_trunk = hip_y - sh_y
         if h_trunk <= 0:
             forward_angles.append(90.0)
@@ -90,12 +192,25 @@ def estimate_forward_slouch_angle(
             # for direct front (offset <= 0.15): mult = 1.0 (nom = 1.40).
             # for oblique (offset 0.20 - 0.50): mult scales up to ~1.65 (nom up to ~2.31).
             if is_oblique:
-                eff_mult = 1.0 + min(0.65, max(0.20, (nose_offset - 0.15) * 2.1))
+                # At oblique yaw, a very narrow shoulder span can inflate the
+                # ratio without indicating a hunch. Only a bounded, moderate
+                # ratio increase is treated as torso foreshortening evidence.
+                ratio_min = nominal_trunk_ratio * 1.10
+                ratio_max = nominal_trunk_ratio * 1.35
+                if ratio < nominal_trunk_ratio * 0.85:
+                    cos_phi = min(1.0, max(0.0, ratio / nominal_trunk_ratio))
+                    forward_angles.append(degrees(acos(cos_phi)))
+                elif ratio_min <= ratio <= ratio_max:
+                    normalized = (ratio - ratio_min) / (ratio_max - ratio_min)
+                    forward_angles.append(min(45.0, 20.0 + normalized * 25.0))
+                continue_angle = False
             else:
+                continue_angle = True
                 eff_mult = 1.0
-            eff_nominal_trunk = nominal_trunk_ratio * eff_mult
-            cos_phi = min(1.0, max(0.0, ratio / eff_nominal_trunk))
-            forward_angles.append(degrees(acos(cos_phi)))
+            if continue_angle:
+                eff_nominal_trunk = nominal_trunk_ratio * eff_mult
+                cos_phi = min(1.0, max(0.0, ratio / eff_nominal_trunk))
+                forward_angles.append(degrees(acos(cos_phi)))
 
     # 2. Head drop / severe neck collapse (head to shoulder line)
     p_head = _as_point(head_point)
@@ -193,7 +308,7 @@ def estimate_arm_slouch_angle(
     Estimate forward slouch / flexion angle from arm geometry when head is occluded (Scenario B).
 
     Detects:
-    1. Lap slump / Hands-on-knees: Wrists drop to or below hip level in a forward slumped posture.
+    1. Lap slump / hands-on-knees: A wrist drops clearly below hip level.
     2. Foreshortening of torso relative to upper arm (humerus) length.
     """
     sh_l = _as_point(keypoints.get("left_shoulder"))
@@ -205,32 +320,50 @@ def estimate_arm_slouch_angle(
     elb_l = _as_point(keypoints.get("left_elbow"))
     elb_r = _as_point(keypoints.get("right_elbow"))
 
-    if not sh_l or not sh_r or not hip_l or not hip_r:
-        return 0.0
+    if sh_l and sh_r and hip_l and hip_r:
+        sh_y = (sh_l[1] + sh_r[1]) / 2.0
+        hip_y = (hip_l[1] + hip_r[1]) / 2.0
+        h_torso = hip_y - sh_y
+        scale = math.hypot(sh_r[0] - sh_l[0], sh_r[1] - sh_l[1])
+        side_pairs = ((sh_l, hip_l, elb_l, wri_l), (sh_r, hip_r, elb_r, wri_r))
+    else:
+        side_pairs = tuple(
+            pair for pair in (
+                (sh_l, hip_l, elb_l, wri_l),
+                (sh_r, hip_r, elb_r, wri_r),
+            )
+            if pair[0] is not None and pair[1] is not None
+        )
+        if not side_pairs:
+            return 0.0
+        sh, hip, _, _ = side_pairs[0]
+        assert sh is not None and hip is not None
+        sh_y, hip_y = sh[1], hip[1]
+        h_torso = hip_y - sh_y
+        scale = math.hypot(hip[0] - sh[0], hip[1] - sh[1])
 
-    sh_y = (sh_l[1] + sh_r[1]) / 2.0
-    hip_y = (hip_l[1] + hip_r[1]) / 2.0
-    h_torso = hip_y - sh_y
-    w_sh = math.hypot(sh_r[0] - sh_l[0], sh_r[1] - sh_l[1])
-    if w_sh <= 1e-3 or h_torso <= 1e-3:
+    if scale <= 1e-3 or h_torso <= 1e-3:
         return 0.0
 
     angles: list[float] = []
 
-    # 1. Wrists dropping to or below hip level (lap slump / hands-on-knees)
+    # A wrist near hip level is also common when sitting upright. Use a
+    # shoulder-width margin so the distinction scales with camera distance.
     wrists = [w for w in (wri_l, wri_r) if w is not None]
     if wrists:
         lowest_wrist_y = max(w[1] for w in wrists)
-        if lowest_wrist_y >= hip_y - 15.0:
-            wrist_drop = (lowest_wrist_y - (hip_y - 15.0)) / w_sh
+        wrist_drop = (lowest_wrist_y - hip_y) / scale
+        if wrist_drop >= 0.10:
             angles.append(min(60.0, 25.0 + wrist_drop * 40.0))
 
     # 2. Upper arm length comparison (foreshortening of torso relative to humerus)
     arms: list[float] = []
-    if elb_l:
-        arms.append(math.hypot(elb_l[0] - sh_l[0], elb_l[1] - sh_l[1]))
-    if elb_r:
-        arms.append(math.hypot(elb_r[0] - sh_r[0], elb_r[1] - sh_r[1]))
+    for shoulder_point, _, elbow_point, _ in side_pairs:
+        if shoulder_point is not None and elbow_point is not None:
+            arms.append(math.hypot(
+                elbow_point[0] - shoulder_point[0],
+                elbow_point[1] - shoulder_point[1],
+            ))
     if arms:
         l_arm = max(arms)
         if l_arm > 1e-3:
@@ -242,6 +375,78 @@ def estimate_arm_slouch_angle(
     return max(angles) if angles else 0.0
 
 
+def estimate_profile_head_forward_angle(
+    head_point: Sequence[float] | None,
+    nose_point: Sequence[float] | None,
+    shoulders: Sequence[float] | None,
+    hips: Sequence[float] | None,
+    min_forward_ratio: float = 0.18,
+) -> float:
+    """Estimate profile slouch from head displacement relative to the hip.
+
+    In a side view, a curved back may keep the shoulder-hip segment nearly
+    vertical. The head's forward displacement, normalized by torso height,
+    provides a complementary signal. This is a heuristic and must be
+    calibrated with labeled side-view examples.
+    """
+    head = _as_point(head_point)
+    nose = _as_point(nose_point)
+    shoulder = _as_point(shoulders)
+    hip = _as_point(hips)
+    if head is None or nose is None or shoulder is None or hip is None:
+        return 0.0
+    forward_ratio = calculate_profile_head_forward_ratio(head, nose, shoulder, hip)
+    if forward_ratio < min_forward_ratio:
+        return 0.0
+    return min(45.0, 20.0 + (forward_ratio - min_forward_ratio) * 80.0)
+
+
+def posture_signal_components(
+    keypoints: Mapping[str, Sequence[float] | None],
+    *,
+    nominal_trunk_ratio: float = 1.40,
+    nominal_head_ratio: float = 0.44,
+    arm_trunk_ratio_min: float = 1.25,
+    enable_arm_slouch_detection: bool = True,
+    ignore_head_pitch_slouch: bool = True,
+    profile_head_forward_ratio: float = 0.18,
+) -> dict[str, float | int | str | None]:
+    """Return the four explainable posture signals and their composite angle."""
+    shoulder, hip = _trunk_points(keypoints)
+    head = (
+        midpoint(keypoints.get("left_ear"), keypoints.get("right_ear"))
+        or _as_point(keypoints.get("left_ear"))
+        or _as_point(keypoints.get("right_ear"))
+        or _as_point(keypoints.get("nose"))
+    )
+    nose = _as_point(keypoints.get("nose"))
+    head_shoulder = calculate_angle_vertical(head, shoulder)
+    head_forward = calculate_profile_head_forward_ratio(head, nose, shoulder, hip)
+    view = detect_body_view_angle(keypoints)
+    arm_support = (
+        estimate_arm_slouch_angle(keypoints, arm_trunk_ratio_min=arm_trunk_ratio_min)
+        if enable_arm_slouch_detection and (head is None or view == "side") else 0.0
+    )
+    composite = trunk_angle_from_keypoints(
+        keypoints,
+        nominal_trunk_ratio=nominal_trunk_ratio,
+        nominal_head_ratio=nominal_head_ratio,
+        arm_trunk_ratio_min=arm_trunk_ratio_min,
+        enable_arm_slouch_detection=enable_arm_slouch_detection,
+        ignore_head_pitch_slouch=ignore_head_pitch_slouch,
+        profile_head_forward_ratio=profile_head_forward_ratio,
+    )
+    signals: dict[str, float | int | str | None] = {
+        "trunk_angle": calculate_angle_vertical(shoulder, hip),
+        "head_shoulder_angle": head_shoulder,
+        "head_forward_ratio": head_forward,
+        "arm_support_angle": arm_support,
+        "composite_angle": composite,
+    }
+    signals.update(view_specific_features(keypoints))
+    return signals
+
+
 def trunk_angle_from_keypoints(
     keypoints: Mapping[str, Sequence[float] | None],
     nominal_trunk_ratio: float = 1.40,
@@ -249,6 +454,7 @@ def trunk_angle_from_keypoints(
     arm_trunk_ratio_min: float = 1.25,
     enable_arm_slouch_detection: bool = True,
     ignore_head_pitch_slouch: bool = True,
+    profile_head_forward_ratio: float = 0.18,
 ) -> float | None:
     """
     Compute trunk angle from shoulder and hip keypoints across all camera angles.
@@ -314,14 +520,27 @@ def trunk_angle_from_keypoints(
         a_neck = None
 
     # Determine view type:
-    # 1. Side view: only one shoulder visible, or shoulder width in 2D is minimal
+    # 1. Side/profile view: a shoulder is missing, shoulder width is minimal,
+    #    or the nose is far from the shoulder midpoint. The last condition is
+    #    important when the detector returns both shoulders for a profile pose.
     w_sh = math.hypot(p_sh_r[0] - p_sh_l[0], p_sh_r[1] - p_sh_l[1]) if (p_sh_l and p_sh_r) else 0.0
     dy_sh = (abs(p_sh_r[1] - p_sh_l[1]) / w_sh) if (p_sh_l and p_sh_r and w_sh > 1e-3) else 0.0
-    is_side_view = (p_sh_l is None or p_sh_r is None or w_sh < 25.0)
+    nose_offset = 0.0
+    if p_sh_l is not None and p_sh_r is not None and w_sh > 1e-3:
+        p_nose = nose or head
+        if p_nose is not None:
+            mid_sh_x = (p_sh_l[0] + p_sh_r[0]) / 2.0
+            nose_offset = abs(p_nose[0] - mid_sh_x) / w_sh
+    # Treat a view as true profile only when the detector sees one shoulder or
+    # a very narrow shoulder span. A wide two-shoulder view with a displaced
+    # nose is oblique, not profile; this prevents normal arm/head geometry at
+    # roughly 45 degrees from being over-weighted.
+    side_geometry = p_sh_l is None or p_sh_r is None or w_sh < 25.0
+    is_profile_view = side_geometry and nose is not None
+    is_side_view = side_geometry
 
     # 2. Front view: both shoulders visible, shoulder line relatively level, head centered
     is_front_view = False
-    nose_offset = 0.0
     if not is_side_view and p_sh_l is not None and p_sh_r is not None:
         mid_sh_x = (p_sh_l[0] + p_sh_r[0]) / 2.0
         p_nose = nose or head
@@ -334,9 +553,20 @@ def trunk_angle_from_keypoints(
 
     # Compute base angle depending on view:
     if is_side_view:
-        # In side view, both trunk and neck flexion project directly to image plane
-        cands = [a for a in (a_trunk, a_neck) if a is not None]
-        base_angle = max(cands) if cands else None
+        # In a detected profile view, the neck/face vector is affected by head
+        # direction. Prefer the trunk vector and use the neck only when hips
+        # are missing. Preserve the older neck fallback for genuinely missing
+        # or collapsed shoulder pairs.
+        if is_profile_view:
+            base_angle = a_trunk if a_trunk is not None else a_neck
+            # A severe neck angle is useful when the profile head-forward
+            # ratio is unavailable or below threshold. Keep small head turns
+            # from overriding an otherwise upright torso.
+            if a_neck is not None and a_neck >= 25.0:
+                base_angle = max(base_angle or 0.0, a_neck)
+        else:
+            cands = [a for a in (a_trunk, a_neck) if a is not None]
+            base_angle = max(cands) if cands else None
     elif is_front_view:
         # In front view, lateral tilt is detected by shoulders-to-hips or head-to-shoulders
         base_angle = a_trunk if a_trunk is not None else a_neck
@@ -367,7 +597,10 @@ def trunk_angle_from_keypoints(
             sh_right=p_sh_r,
             hip_left=hip_l,
             hip_right=hip_r,
-            head_point=head or nose,
+            # In oblique views the nose/ear x-offset is dominated by yaw;
+            # use torso foreshortening only and reserve head-drop evidence for
+            # front/profile views where it has a stable 2D interpretation.
+            head_point=(head or nose) if (not is_oblique or nose_offset <= 0.55) else None,
             nominal_trunk_ratio=nominal_trunk_ratio,
             nominal_head_ratio=nominal_head_ratio,
             is_nose=is_nose_point,
@@ -380,19 +613,32 @@ def trunk_angle_from_keypoints(
     # In classroom, writing tilts nose slightly down (pitch_ratio <= 0.15), which is normal.
     # When head drops severely toward desk (pitch_ratio > 0.18, e.g. sleeping), detect as slouching.
     pitch_angle = 0.0
-    if nose is not None and ear_any is not None and w_sh > 1e-3:
+    if not is_profile_view and nose is not None and ear_any is not None and w_sh > 1e-3:
         dy_nose = nose[1] - ear_any[1]
         pitch_ratio = dy_nose / w_sh
         pitch_thresh = 0.18 if ignore_head_pitch_slouch else 0.10
         if pitch_ratio > pitch_thresh:
             pitch_angle = min(50.0, (pitch_ratio - pitch_thresh) * 200.0)
 
-    # Arm-based forward slouch detection when head is occluded (Scenario B)
+    profile_head_angle = 0.0
+    if is_profile_view:
+        profile_head_angle = estimate_profile_head_forward_angle(
+            head,
+            nose,
+            shoulders,
+            hips,
+            min_forward_ratio=profile_head_forward_ratio,
+        )
+
+    # Arm-based forward slouch detection supports both visible and occluded
+    # heads. It remains supporting evidence and is folded into the composite
+    # angle only when the arm/torso geometry passes its quality checks.
     arm_slouch_angle = 0.0
-    if enable_arm_slouch_detection and head is None:
+    view = detect_body_view_angle(keypoints)
+    if enable_arm_slouch_detection and (head is None or view == "side"):
         arm_slouch_angle = estimate_arm_slouch_angle(keypoints, arm_trunk_ratio_min=arm_trunk_ratio_min)
 
-    return max(base_angle, forward_angle, pitch_angle, arm_slouch_angle)
+    return max(base_angle, forward_angle, pitch_angle, arm_slouch_angle, profile_head_angle)
 
 
 def is_lateral_lean(keypoints: Mapping[str, Sequence[float] | None], lateral_threshold: float = 12.0) -> bool:

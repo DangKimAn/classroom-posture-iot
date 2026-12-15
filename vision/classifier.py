@@ -48,9 +48,12 @@ class PostureClassifier:
     def classify(self, angle: float | None, is_lateral: bool = False) -> tuple[str, str]:
         """Return ``(smoothed_label, raw_label)`` for one frame."""
         raw_label = self.classify_raw(angle, is_lateral=is_lateral)
+        return self.smooth_label(raw_label), raw_label
+
+    def smooth_label(self, raw_label: str) -> str:
+        """Apply the same per-seat voting to a label from any classifier."""
         self._labels.append(raw_label)
         counts = Counter(self._labels)
         # max preserves the latest occurrence as a deterministic tie-breaker.
-        smoothed = max(reversed(self._labels), key=lambda label: counts[label])
-        return smoothed, raw_label
+        return max(reversed(self._labels), key=lambda label: counts[label])
 

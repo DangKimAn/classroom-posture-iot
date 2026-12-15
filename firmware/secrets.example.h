@@ -10,7 +10,8 @@
 // 3. NEVER commit "secrets.h" to version control (already in .gitignore).
 // ==============================================================================
 
-const char* WIFI_SSID = "YOUR_WIFI_SSID_HERE";
-const char* WIFI_PASS = "YOUR_WIFI_PASSWORD_HERE";
+
+const char* WIFI_SSID = "Bamos Coffee";
+const char* WIFI_PASS = "bamosxinchao";;
 
 #endif // SECRETS_EXAMPLE_H

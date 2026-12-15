@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Posture Lab</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <p class="eyebrow">LOCAL MODEL LAB</p>
+      <h1>Đánh giá từng ảnh tư thế ngồi</h1>
+      <p class="muted">Chạy cục bộ với YOLOv8 Pose và logic hình học hiện tại. Không gửi MQTT, không ghi database.</p>
+    </header>
+    <section id="dropzone" class="dropzone" tabindex="0" aria-label="Vùng dán hoặc chọn ảnh">
+      <input id="file-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+      <div class="drop-icon">＋</div>
+      <h2>Dán ảnh vào đây</h2>
+      <p>Nhấn Ctrl+V, kéo thả ảnh, hoặc</p>
+      <button id="pick-button" type="button">Chọn ảnh</button>
+      <p id="status" class="status" role="status">Đang chờ ảnh</p>
+    </section>
+    <section id="result-section" class="result hidden">
+      <div class="result-heading"><div><p class="eyebrow">KẾT QUẢ SUY LUẬN</p><h2>Ảnh đã chú thích</h2></div><a id="download" class="download" download="posture-result.jpg">Tải ảnh kết quả</a></div>
+      <div class="result-grid"><div class="image-wrap"><img id="result-image" alt="Ảnh đã vẽ keypoint và nhãn tư thế"></div><div><div id="summary" class="summary"></div><button id="save-button" class="save-button" type="button">Lưu ảnh và nhãn đã xác nhận</button><p id="save-status" class="fine-print">Ảnh chưa được lưu.</p><p class="fine-print">Ảnh chỉ được lưu local sau khi bạn xác nhận nhãn.</p></div></div>
+    </section>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

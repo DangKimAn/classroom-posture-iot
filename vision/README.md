@@ -19,6 +19,24 @@ pytest -q
 For a local approved test source, set `VIDEO_FILE` instead of
 `CAM_STREAM_URL`. Do not add the video to Git.
 
+Use `--stream` to view the annotated MJPEG feed at `/video`. Overlays are drawn on
+the same frame that was used for inference. If inference is slower than capture,
+the annotated feed may run at a lower frame rate than the camera.
+
+Khi chạy với `--stream-host 127.0.0.1`, mở `/video?view=raw` để xem ảnh
+camera trước khi vẽ keypoint. Hai chế độ xem dùng chung kết nối camera và
+chỉ giữ khung hình trong bộ nhớ. Dashboard có nút chọn từng chế độ.
+
+Để thử classifier ba nhãn đã huấn luyện, chạy `python -m vision.main` từ
+thư mục gốc repo và thêm
+`--classifier-checkpoint vision_lab/data/models/posture_classifier_3class.pt`
+vào lệnh chạy Vision. Góc trên video vẫn là góc hình học. Vision giữ nhãn
+`unknown` ở khung hình thiếu dữ liệu để tính góc. Bỏ cờ này để quay lại
+phân loại theo luật hình học.
+
+Để gán nhãn từng khung hình như Posture Lab, chạy Vision với
+`--no-smoothing` và bỏ `--classifier-checkpoint`.
+
 Required environment variables are `CAM_STREAM_URL` (or `VIDEO_FILE`),
 `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`, and `MQTT_TOPIC`.
 Credentials are read only from the environment and are never logged.
@@ -34,6 +52,23 @@ The trunk angle is the angle in degrees between the image vertical and the
 segment from the shoulder midpoint to the hip midpoint. `left/right_shoulder`
 are COCO points 5/6 and `left/right_hip` are points 11/12. Missing or
 low-confidence points produce `unknown`; no identity tracking is used.
+
+Before geometry, the pipeline applies a hip quality gate. A hip below
+`posture_geometry.hip_min_confidence` is removed. In profile-like views, detected
+from the nose offset, the far hip is removed so the
+ipsilateral shoulder-hip line is used instead of a misleading hip midpoint.
+For profile views, forward head displacement relative to the hip is also used
+as a complementary slouch signal. These gates are defensive heuristics and
+still require labeled evaluation.
+
+For a 90-degree side camera, Vision exposes four explainable signals on the
+debug overlay as `T/N/F/A`: trunk angle from the visible shoulder-hip pair,
+head-to-shoulder angle, forward head displacement normalized by torso height,
+and arm/wrist support evidence. Missing or low-confidence points disable only
+the affected signal; the composite angle uses the valid signals and the
+existing temporal smoothing. The arm signal is supporting evidence and is not
+used alone to identify a posture. `leaning_min` and `slouching_min` must be
+distinct so the two labels remain reachable.
 
 Thresholds are experimental 2D-image parameters, not a health assessment:
 `<=15` is `upright`, `20.. <25` is `leaning`, `>=25` is `slouching`, and the

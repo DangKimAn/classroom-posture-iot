@@ -232,9 +232,8 @@ async function pollFps() {
   if (!url) return;
   try {
     const parsed = new URL(url);
-    const statusUrl = parsed.pathname.includes('stream')
-      ? `${parsed.origin}/status`
-      : `${parsed.origin}/health`;
+    const statusUrl = new URL(parsed.pathname.includes('stream') ? '/status' : '/health', parsed.origin);
+    if (parsed.searchParams.get('view') === 'raw') statusUrl.searchParams.set('view', 'raw');
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 800);
@@ -244,7 +243,7 @@ async function pollFps() {
     if (resp.ok) {
       const data = await resp.json();
       const val = data.fps !== undefined ? data.fps : (data.streaming_fps !== undefined ? data.streaming_fps : null);
-      if (val !== null && fpsVal) {
+      if (val !== null && fpsVal && isCameraStreaming && cameraUrlInput.value.trim() === url) {
         fpsVal.textContent = Number(val).toFixed(1);
       }
     }
@@ -348,7 +347,9 @@ if (cameraToggleBtn) {
 if (cameraUrlInput) {
   try {
     const saved = localStorage.getItem(CAMERA_URL_STORAGE_KEY);
-    cameraUrlInput.value = saved || 'http://localhost:8081/video';
+    cameraUrlInput.value = saved === 'http://192.168.1.10/stream'
+      ? 'http://localhost:8081/video?view=raw'
+      : saved || 'http://localhost:8081/video';
   } catch {
     cameraUrlInput.value = 'http://localhost:8081/video';
   }
@@ -382,8 +383,8 @@ if (cameraUrlInput) {
       updatePresetHighlights(url);
       if (isCameraStreaming) {
         stopCamera();
-        startCamera();
       }
+      startCamera();
     });
   });
 }

@@ -33,6 +33,14 @@ httpd_handle_t stream_httpd = NULL;
 unsigned long last_wifi_reconnect_attempt = 0;
 const unsigned long WIFI_RECONNECT_INTERVAL_MS = 5000;
 
+// Opt-in GC2145 mode for comparing field of view and stream FPS on hardware.
+static constexpr bool GC2145_WIDE_VGA = true;
+static constexpr uint8_t SOFTWARE_JPEG_QUALITY = 14;
+static constexpr uint8_t WIDE_VGA_JPEG_QUALITY = 10;
+static uint8_t stream_jpeg_quality = SOFTWARE_JPEG_QUALITY;
+static bool downsample_wide_stream = false;
+static const char *stream_resolution = "480x320";
+
 // Frame rate tracking
 static unsigned long frame_count = 0;
 static unsigned long last_fps_calc_time = 0;
@@ -44,6 +52,44 @@ static bool g_use_software_jpeg = false;
 static uint16_t g_sensor_pid = 0;
 static bool g_is_client_connected = false;
 static float g_raw_hardware_fps = 0.0;
+
+static camera_fb_t halfResolutionRgb565(const camera_fb_t &source) {
+    camera_fb_t output = source;
+    const size_t stride = source.width * 2;
+    if (source.format != PIXFORMAT_RGB565 || source.width < 2 || source.height < 2 ||
+        source.width % 2 || source.height % 2 || source.len != stride * source.height) {
+        return output;
+    }
+
+    // Average 2x2 pixels into the start of the owned framebuffer. Each output
+    // pixel is written after its source block has been read.
+    uint8_t *destination = source.buf;
+    for (size_t y = 0; y < source.height; y += 2) {
+        const uint8_t *top = source.buf + y * stride;
+        const uint8_t *bottom = top + stride;
+        for (size_t x = 0; x < stride; x += 4) {
+            const uint16_t pixels[] = {
+                static_cast<uint16_t>((top[x] << 8) | top[x + 1]),
+                static_cast<uint16_t>((top[x + 2] << 8) | top[x + 3]),
+                static_cast<uint16_t>((bottom[x] << 8) | bottom[x + 1]),
+                static_cast<uint16_t>((bottom[x + 2] << 8) | bottom[x + 3]),
+            };
+            unsigned red = 0, green = 0, blue = 0;
+            for (uint16_t pixel : pixels) {
+                red += pixel >> 11;
+                green += (pixel >> 5) & 0x3f;
+                blue += pixel & 0x1f;
+            }
+            const uint16_t average = ((red / 4) << 11) | ((green / 4) << 5) | (blue / 4);
+            *destination++ = average >> 8;
+            *destination++ = average & 0xff;
+        }
+    }
+    output.width /= 2;
+    output.height /= 2;
+    output.len = output.width * output.height * 2;
+    return output;
+}
 
 /**
  * @brief MJPEG Stream Request Handler
@@ -104,9 +150,8 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             _jpg_buf_len = fb->len;
             _jpg_buf     = fb->buf;
         } else {
-            // Software JPEG: Quality 14 for crisp, high-speed HVGA compression (~8-12 KB per frame)
-            // Wide-angle full FOV, minimum Wi-Fi latency, keypoints fully detectable for YOLOv8
-            bool ok = frame2jpg(fb, 14, &_jpg_buf, &_jpg_buf_len);
+            camera_fb_t jpeg_source = downsample_wide_stream ? halfResolutionRgb565(*fb) : *fb;
+            bool ok = frame2jpg(&jpeg_source, stream_jpeg_quality, &_jpg_buf, &_jpg_buf_len);
             esp_camera_fb_return(fb);
             fb = NULL;
             if (!ok) {
@@ -185,7 +230,7 @@ static esp_err_t status_handler(httpd_req_t *req) {
         "\"uptime_sec\":%lu"
         "}",
         WiFi.localIP().toString().c_str(),
-        "640x480",
+        stream_resolution,
         WiFi.RSSI(),
         current_fps,
         g_raw_hardware_fps,
@@ -340,6 +385,7 @@ bool initCamera() {
 
     // ── Read sensor PID & Hardware Capabilities ─────────────────────────────
     sensor_t *s = esp_camera_sensor_get();
+    const bool wide_vga = GC2145_WIDE_VGA && s != nullptr && s->id.PID == GC2145_PID && psramFound();
     uint8_t pid = s ? s->id.PID : 0;
     uint8_t ver = s ? s->id.VER : 0;
     uint8_t midh = s ? s->id.MIDH : 0;
@@ -401,21 +447,22 @@ bool initCamera() {
             Serial.println("[CAM] Mode: Hardware JPEG CIF (No PSRAM)");
         }
         g_use_software_jpeg = false;
+        stream_resolution = "400x296";
     } else {
-        // Non-JPEG Sensor (GC2145, OV7670, etc.) — Wide Full-FOV Max FPS Mode
-        // FRAMESIZE_HVGA (480x320) cuts pixel processing by 50%, enabling steady 3.5-5.0 FPS
-        // 16MHz XCLK boosts sensor readout speed
-        // Software JPEG quality 14 produces crisp ~8-12 KB frames with minimal CPU DCT time
-        // Double-buffer in PSRAM overlaps sensor capture with network transmission
+        // Non-JPEG sensors capture RGB565 and encode in software.
         config.pixel_format = PIXFORMAT_RGB565;
-        config.xclk_freq_hz = 16000000;          // 16MHz sensor clock for high throughput
-        config.frame_size   = FRAMESIZE_HVGA;    // 480x320: 3.5 - 5.0 FPS high speed
-        config.jpeg_quality = 14;                // Balanced crisp JPEG (~8-12 KB per frame)
-        config.fb_count     = 2;                 // Double buffer in PSRAM
+        config.xclk_freq_hz = 16000000;
+        config.frame_size   = wide_vga ? FRAMESIZE_VGA : FRAMESIZE_HVGA;
+        downsample_wide_stream = wide_vga;
+        stream_resolution = wide_vga ? "320x240" : "480x320";
+        stream_jpeg_quality = wide_vga ? WIDE_VGA_JPEG_QUALITY : SOFTWARE_JPEG_QUALITY;
+        config.jpeg_quality = stream_jpeg_quality;
+        config.fb_count     = 2;
         config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
         config.grab_mode    = CAMERA_GRAB_LATEST;
         g_use_software_jpeg = true;
-        Serial.println("[CAM] Mode: Max FPS High-Speed Software JPEG HVGA 480x320 @ 16MHz (Target: 3.5-5.0 FPS)");
+        Serial.printf("[CAM] Software JPEG mode: %s capture @ 16MHz, %s stream, quality=%u\n",
+                      wide_vga ? "VGA 640x480" : "HVGA 480x320", stream_resolution, stream_jpeg_quality);
     }
 
     err = esp_camera_init(&config);

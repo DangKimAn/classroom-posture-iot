@@ -53,7 +53,13 @@ Hệ thống sử dụng cấu hình cân bằng tối ưu ("Goldilocks Configur
 * **Chất lượng nén JPEG**: Mức **60**, cân bằng hoàn hảo giữa độ nét và thời gian nén của CPU.
 * **Tự động thích ứng phần cứng**: Tự động nhận diện cảm biến OV2640 (Hardware JPEG VGA 20-25 FPS) hoặc OV7670 (Optimized Software JPEG QVGA 8-10 FPS).
 
-### 2.4. Thiết lập thông tin Wi-Fi bí mật (`secrets.h`)
+### 2.4. Thử nghiệm góc rộng với GC2145 tại vị trí cố định
+
+Đặt `GC2145_WIDE_VGA = true` trong `firmware.ino` và nạp sketch để thu VGA 640×480 với cảm biến GC2145 có PSRAM. Firmware giữ XCLK 16 MHz và hai bộ đệm, thu nhỏ toàn bộ ảnh xuống 320×240 rồi nén JPEG mức 10. Việc thu nhỏ giữ nguyên trường nhìn và giảm số pixel cần nén. Driver GC2145 có thể đọc vùng cảm biến rộng hơn ở VGA. Cần đối chiếu bằng hình ảnh thực tế ở cùng vị trí và hướng camera. [Driver GC2145](https://github.com/espressif/esp32-camera/blob/master/sensors/gc2145.c#L168)
+
+Đo FPS ở cả hai chế độ cùng ánh sáng và mạng Wi-Fi bằng `tests/mocks/camera_fps_benchmark.py`. Firmware phục vụ một luồng camera tại một thời điểm, nên tạm dừng Vision nếu đo trực tiếp `/stream`. Kiểm tra thêm khả năng nhận diện vai và hông của người ở xa trong Vision. Đặt `GC2145_WIDE_VGA = false` và nạp lại để quay về HVGA.
+
+### 2.5. Thiết lập thông tin Wi-Fi bí mật (`secrets.h`)
 Theo quy chuẩn bảo mật `SECURITY_PRIVACY.md`, tuyệt đối không commit thông tin Wi-Fi lên Git.
 1. Sao chép file mẫu:
    ```bash

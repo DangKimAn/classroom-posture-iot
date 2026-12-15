@@ -5,7 +5,7 @@ model:
 classifier:
   upright_max: 15.0
   leaning_min: 20.0
-  slouching_min: 20.0
+  slouching_min: 25.0
   smoothing_window: 3
 posture_geometry:
   nominal_trunk_ratio: 1.40
@@ -13,6 +13,13 @@ posture_geometry:
   arm_trunk_ratio_min: 1.25
   enable_arm_slouch_detection: true
   ignore_head_pitch_slouch: true
+  hip_min_confidence: 0.60
+  profile_nose_offset: 0.55
+  near_profile_nose_offset: 0.35
+  single_side_min_confidence: 0.70
+  single_side_max_trunk_angle: 55.0
+  single_side_min_trunk_length: 20.0
+  profile_head_forward_ratio: 0.18
 publisher:
   interval_seconds: 1.0
   publish_on_change: true

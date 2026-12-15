@@ -20,6 +20,10 @@ SKELETON_PAIRS = (
     ("left_hip", "right_hip"),
     ("left_shoulder", "left_hip"),
     ("right_shoulder", "right_hip"),
+    ("left_shoulder", "left_elbow"),
+    ("left_elbow", "left_wrist"),
+    ("right_shoulder", "right_elbow"),
+    ("right_elbow", "right_wrist"),
     ("nose", "left_shoulder"),
     ("nose", "right_shoulder"),
     ("left_eye", "nose"),
@@ -55,6 +59,7 @@ def draw_annotations(
       - "seat_id": str | None
       - "label": str ("upright", "slouching", "leaning", "unknown")
       - "angle": float | None
+      - "signals": optional explainable geometry values
     """
     if cv2 is None or frame is None:
         return frame
@@ -115,6 +120,7 @@ def draw_annotations(
         label = item.get("label", "unknown")
         angle = item.get("angle")
         seat_id = item.get("seat_id")
+        signals = item.get("signals", {})
         color = COLOR_MAP.get(label, COLOR_MAP["unknown"])
 
         # Draw skeleton lines
@@ -155,17 +161,18 @@ def draw_annotations(
             cv2.circle(frame, p_sh, max(3, int(round(5 * scale))), (255, 220, 50), -1, cv2.LINE_AA)
             cv2.circle(frame, p_hp, max(3, int(round(5 * scale))), (255, 220, 50), -1, cv2.LINE_AA)
 
-        # Position for posture badge text (prefer nose, then shoulder, then hip)
-        anchor = keypoints.get("nose") or sh_pt or hip_pt
+        # Place the badge below the shoulder line to keep face landmarks visible.
+        anchor = sh_pt or hip_pt or keypoints.get("nose")
         if anchor is not None:
-            tx = int(anchor[0]) - int(40 * sx)
-            ty = max(int(20 * sy), int(anchor[1]) - int(16 * sy))
-            angle_str = f"{angle:.1f}°" if angle is not None else "—"
+            angle_str = f"{angle:.1f} deg" if angle is not None else "--"
             seat_str = f"[{seat_id}] " if seat_id else ""
             badge_text = f"{seat_str}{label.upper()} {angle_str}"
 
             # Draw background box for text readability
             (tw, th), baseline = cv2.getTextSize(badge_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
+            height, width = frame.shape[:2]
+            tx = max(4, min(int(anchor[0]) - tw // 2, width - tw - 5))
+            ty = max(th + 5, min(int(anchor[1]) + th + 10, height - baseline - 3))
             cv2.rectangle(
                 frame,
                 (tx - 4, ty - th - 5),
@@ -190,5 +197,49 @@ def draw_annotations(
                 1,
                 cv2.LINE_AA,
             )
+
+            if signals:
+                trunk = signals.get("trunk_angle")
+                neck = signals.get("head_shoulder_angle")
+                forward = signals.get("head_forward_ratio")
+                arm = signals.get("arm_support_angle")
+                view = signals.get("view", "--")
+                shoulder_tilt = signals.get("shoulder_tilt_angle")
+                torso_ratio = signals.get("torso_ratio")
+                head_drop = signals.get("head_drop_ratio")
+                wrist_drop = signals.get("wrist_drop_ratio")
+                def fmt(value: object, suffix: str = "") -> str:
+                    return f"{float(value):.1f}{suffix}" if isinstance(value, (int, float)) else "--"
+
+                detail_text = (
+                    f"{view} T:{fmt(trunk, '°')} N:{fmt(neck, '°')} "
+                    f"F:{fmt(forward)} A:{fmt(arm, '°')}"
+                )
+                detail_y = min(ty + int(18 * sy), height - baseline - 3)
+                cv2.putText(
+                    frame,
+                    detail_text,
+                    (tx, detail_y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    max(0.3, font_scale * 0.75),
+                    (210, 210, 210),
+                    1,
+                    cv2.LINE_AA,
+                )
+                detail_text_2 = (
+                    f"S:{fmt(shoulder_tilt, '°')} R:{fmt(torso_ratio)} "
+                    f"D:{fmt(head_drop)} W:{fmt(wrist_drop)}"
+                )
+                detail_y_2 = min(detail_y + int(15 * sy), height - 3)
+                cv2.putText(
+                    frame,
+                    detail_text_2,
+                    (tx, detail_y_2),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    max(0.3, font_scale * 0.70),
+                    (180, 180, 180),
+                    1,
+                    cv2.LINE_AA,
+                )
 
     return frame

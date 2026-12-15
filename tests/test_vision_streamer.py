@@ -54,7 +54,8 @@ def test_annotator_draws_pose_skeleton_and_badge():
     assert np.count_nonzero(upscaled) > 0
 
 
-def test_mjpeg_streamer_health_and_frame_broadcast():
+@pytest.mark.parametrize("stream_path", ["/video", "/video?t=123", "/stream?t=123", "/video?view=raw&t=123"])
+def test_mjpeg_streamer_health_and_frame_broadcast(stream_path):
     # Use ephemeral port 0
     streamer = MjpegStreamer(host="127.0.0.1", port=0)
     try:
@@ -73,10 +74,10 @@ def test_mjpeg_streamer_health_and_frame_broadcast():
         # Push a test frame
         dummy = np.zeros((120, 160, 3), dtype=np.uint8)
         dummy[20:60, 20:60] = (0, 255, 0)
-        streamer.update_frame(dummy)
+        streamer.update_frame(dummy, raw="view=raw" in stream_path)
 
-        # Connect to /video endpoint and read first chunk
-        video_url = f"http://127.0.0.1:{port}/video"
+        # The dashboard appends a query parameter on reconnect.
+        video_url = f"http://127.0.0.1:{port}{stream_path}"
         req = urllib.request.Request(video_url)
         with urllib.request.urlopen(req, timeout=3.0) as resp:
             assert resp.status == 200

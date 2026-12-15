@@ -80,7 +80,7 @@
           <div class="camera-presets">
             <span class="preset-label">Nguồn phát:</span>
             <button type="button" class="btn-preset active" data-url="http://localhost:8081/video">⚡ AI Vision (Khung xương)</button>
-            <button type="button" class="btn-preset" data-url="http://192.168.1.10/stream">📷 ESP32-CAM (Gốc)</button>
+            <button type="button" class="btn-preset" data-url="http://localhost:8081/video?view=raw">📷 ESP32-CAM (Gốc)</button>
           </div>
           <div class="camera-viewport" id="camera-viewport">
             <div id="camera-placeholder" class="camera-placeholder">
@@ -93,7 +93,7 @@
           </div>
           <div class="camera-footer">
             <span class="privacy-icon" aria-hidden="true">◇</span>
-            <span>Luồng video kết nối trực tiếp LAN trên trình duyệt; không lưu hay gửi qua máy chủ.</span>
+            <span>Hai chế độ xem dùng chung kết nối ESP32-CAM qua Vision local. Khung hình chỉ được giữ trong bộ nhớ.</span>
           </div>
         </article>
 

@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from threading import Event
 from unittest.mock import MagicMock
 import numpy as np
 import pytest
@@ -28,13 +29,24 @@ def test_validate_config_with_imgsz():
     with pytest.raises(ValueError, match="imgsz"):
         validate_config(bad_config)
 
+    equal_posture_thresholds = dict(base_config)
+    equal_posture_thresholds["classifier"] = {
+        "upright_max": 15,
+        "leaning_min": 20,
+        "slouching_min": 20,
+        "smoothing_window": 5,
+    }
+    with pytest.raises(ValueError, match="thresholds"):
+        validate_config(equal_posture_thresholds)
+
 
 def test_pose_estimator_imgsz_parameter():
     estimator = PoseEstimator(imgsz=256)
     assert estimator.imgsz == 256
 
 
-def test_process_ai_frame_asynchronously():
+@pytest.mark.parametrize("learned_label", [None, "slouching"])
+def test_process_ai_frame_asynchronously(learned_label):
     config = {
         "model": {"name": "yolov8n-pose.pt", "keypoint_confidence": 0.5, "imgsz": 320},
         "classifier": {"upright_max": 15, "leaning_min": 20, "slouching_min": 25, "smoothing_window": 5},
@@ -67,14 +79,63 @@ def test_process_ai_frame_asynchronously():
         classifiers=classifiers,
         publisher=mock_publisher,
         last_published=last_published,
+        learned_classifier=MagicMock(return_value=learned_label) if learned_label else None,
+        classifier_name="trained.pt" if learned_label else None,
     )
 
     assert len(annotated) == 1
     assert annotated[0]["seat_id"] == "S01"
-    assert annotated[0]["label"] == "upright"
+    assert annotated[0]["label"] == (learned_label or "upright")
     assert annotated[0]["angle"] is not None
-    assert mock_publisher.publish.called
+    event = mock_publisher.publish.call_args.args[0]
+    assert event["label"] == annotated[0]["label"]
+    assert event["model"] == ("trained.pt" if learned_label else "yolov8n-pose.pt")
     assert "S01" in last_published
+
+
+def test_stream_draws_keypoints_on_the_frame_used_for_inference(monkeypatch):
+    import main as vision_main
+
+    first_frame = np.full((8, 8, 3), 10, dtype=np.uint8)
+    next_frame = np.full((8, 8, 3), 20, dtype=np.uint8)
+    later_frame_read = Event()
+    frame_sent = Event()
+    sent = []
+    capture = MagicMock()
+    streamer = MagicMock()
+
+    def frames():
+        yield first_frame
+        yield next_frame
+        later_frame_read.set()
+        assert frame_sent.wait(timeout=2)
+        raise KeyboardInterrupt
+
+    incoming = frames()
+    capture.read.side_effect = lambda: next(incoming)
+
+    def infer(frame, *_args):
+        assert later_frame_read.wait(timeout=2)
+        return [{"pixel": int(frame[0, 0, 0])}]
+
+    def draw(frame, poses, *_args, **_kwargs):
+        sent.append((int(frame[0, 0, 0]), poses[0]["pixel"]))
+        return frame
+
+    def send(_frame, *, raw=False):
+        if not raw:
+            frame_sent.set()
+
+    streamer.update_frame.side_effect = send
+    monkeypatch.setattr(vision_main, "VideoCaptureStream", lambda **_kwargs: capture)
+    monkeypatch.setattr(vision_main, "MjpegStreamer", lambda **_kwargs: streamer)
+    monkeypatch.setattr(vision_main, "_process_ai_frame", infer)
+    monkeypatch.setattr(vision_main, "draw_annotations", draw)
+
+    with pytest.raises(KeyboardInterrupt):
+        vision_main.run({"model": {"name": "mock", "keypoint_confidence": 0.5}}, stream=True)
+
+    assert sent == [(10, 10)]
 
 
 def test_trunk_angle_fallback_when_hips_are_missing():
