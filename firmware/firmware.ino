@@ -35,8 +35,8 @@ const unsigned long WIFI_RECONNECT_INTERVAL_MS = 5000;
 
 // Opt-in GC2145 mode for comparing field of view and stream FPS on hardware.
 static constexpr bool GC2145_WIDE_VGA = true;
-static constexpr uint8_t SOFTWARE_JPEG_QUALITY = 14;
-static constexpr uint8_t WIDE_VGA_JPEG_QUALITY = 10;
+static constexpr uint8_t SOFTWARE_JPEG_QUALITY = 30;
+static constexpr uint8_t WIDE_VGA_JPEG_QUALITY = 30;
 static uint8_t stream_jpeg_quality = SOFTWARE_JPEG_QUALITY;
 static bool downsample_wide_stream = false;
 static const char *stream_resolution = "480x320";
