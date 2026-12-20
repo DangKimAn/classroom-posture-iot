@@ -29,10 +29,10 @@ stateDiagram-v2
     [*] --> unknown: Khởi động / Chưa nhận diện
     unknown --> upright: Khớp xương rõ & Thân thẳng (<=15°)
     unknown --> slouching: Thân cúi gập xuống bàn (>=25°)
-    unknown --> leaning: Thân nghiêng lệch trái/phải (>=20°)
+    unknown --> leaning: Thân nghiêng trái/phải hoặc ngả sâu ra sau (>=20°)
     
     upright --> slouching: Cúi gập người
-    upright --> leaning: Nghiêng người
+    upright --> leaning: Nghiêng / Ngả sâu ra sau
     slouching --> upright: Ngồi thẳng lại
     leaning --> upright: Ngồi thẳng lại
     
@@ -45,7 +45,7 @@ stateDiagram-v2
 | :--- | :--- | :---: | :--- |
 | **`upright`**<br>(Ngồi thẳng) | Cột sống giữ thẳng tự nhiên, đầu cân bằng trên vai, thân nghiêng không đáng kể. | $\theta_{\text{trunk}} \le 15^\circ$ | **Tích cực**: Tư thế chuẩn, tối ưu tuần hoàn và bảo vệ cột sống. |
 | **`slouching`**<br>(Gù lưng / Cúi sát bàn) | Đầu và thân trên đổ gập về phía trước mặt bàn, lưng cong tròn. | $\theta_{\text{trunk}} \ge 25^\circ$ | **Tiêu cực**: Áp lực lớn lên đốt sống cổ và thắt lưng, gây mỏi mắt. |
-| **`leaning`**<br>(Nghiêng người) | Thân người lệch hẳn sang trái hoặc phải (chống cằm, tựa người sang ghế bên). | $\theta_{\text{trunk}} \ge 20^\circ$ | **Tiêu cực**: Gây mất cân bằng cơ liên sườn, nguy cơ vẹo cột sống. |
+| **`leaning`**<br>(Nghiêng / Ngả người) | Thân người lệch hẳn sang trái/phải (chống cằm, tựa người sang ghế bên) hoặc ngả sâu ra sau tựa ghế. | $\theta_{\text{trunk}} \ge 20^\circ$ | **Tiêu cực**: Gây mất cân bằng cơ liên sườn hoặc tăng áp lực vùng thắt lưng, nguy cơ vẹo/đau cột sống. |
 | **`unknown`**<br>(Không xác định) | Người rời khỏi ghế, bị đồ vật che khuất, hoặc keypoint không đủ tin cậy. | Không xác định | **Trung tính**: Không ghi nhận hành vi tư thế. |
 
 ---

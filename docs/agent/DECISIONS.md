@@ -7,7 +7,7 @@ Quy tắc cho agent: mục `OPEN` **không do agent tự chốt**. Dùng giá tr
 | ID | Vấn đề | Mặc định đề xuất | Trạng thái |
 | --- | --- | --- | --- |
 | D-01 | Enum nhãn tư thế | `upright \| slouching \| leaning \| unknown` | OPEN (chốt ở mốc A) |
-| D-02 | Cách tính góc khi hông bị bàn che | Dùng góc vai–tai/cổ so với phương thẳng đứng làm dự phòng; `unknown` nếu cả hai không tin cậy | OPEN |
+| D-02 | Suy luận tư thế khi hông bị che khuất | Ở góc `front` cần đủ cặp hông tin cậy mới dùng hình học thân (nếu chỉ còn một hông chập chờn thì xử lý như mất hông để tránh nhảy nhãn đột ngột); góc `side`/`oblique` có thể dùng một hông cùng bên nếu hình học đạt chất lượng. Khi mất cả hai hông ở `front`, chỉ fallback `leaning` khi vai nghiêng rõ hoặc vai nghiêng vừa kèm đường nối hai tai nghiêng cùng chiều; fallback này phát `angles.trunk = null`. Không suy luận `upright` hoặc `slouching` chỉ từ đầu/vai: live H1/H2/H3 có tín hiệu chồng lấp và ngưỡng gục sâu báo sai H3 (6/6), đồng thời bỏ sót H4 mất hông (0/21); các ca còn lại trả `unknown`. Tạm tắt fallback `slouching` cho đến khi bố trí camera thấy ít nhất một hông hoặc có tín hiệu mới được kiểm chứng. Ngưỡng `S`, `ear_tilt`, `nose_off` và confidence còn là ngưỡng thử nghiệm. | OPEN |
 | D-03 | Cách gán `seat_id` | Vùng ghế định nghĩa trong `config.yaml`, gán theo trung điểm hông/vai | OPEN |
 | D-04 | Tín hiệu "mất kết nối" cho dashboard | Cách (a): quá N giây không có event; cách (b): topic heartbeat + MQTT Last Will (cần đổi hợp đồng) | OPEN |
 | D-05 | Cổng và đường dẫn của stream (ví dụ cổng 81 `/stream`) | Ghi theo firmware thực tế vào `docs/stream_contract.md` | OPEN |
