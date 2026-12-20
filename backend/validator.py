@@ -61,8 +61,6 @@ def validate_event_payload(payload: Any) -> tuple[bool, str, dict[str, Any] | No
         return False, "angles.trunk must be a finite degree value or null", None
     if trunk is not None and abs(trunk) > MAX_POSTGRES_REAL:
         return False, "angles.trunk exceeds the supported database range", None
-    if trunk is None and payload["label"] != "unknown":
-        return False, "angles.trunk may be null only when label is unknown", None
     return True, "", payload
 
 

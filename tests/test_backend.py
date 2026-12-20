@@ -45,6 +45,12 @@ def test_unknown_event_may_have_null_trunk():
     assert valid and not error
 
 
+def test_fallback_leaning_event_may_have_null_trunk():
+    valid, error, parsed = validate_event_payload(sample_event(label="leaning", angles={"trunk": None}))
+    assert valid and not error
+    assert parsed is not None and parsed["angles"]["trunk"] is None
+
+
 def test_rejects_oversized_mqtt_payload():
     valid, error, _ = decode_event_message(b" " * 16385)
     assert not valid and "maximum size" in error

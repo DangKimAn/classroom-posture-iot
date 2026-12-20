@@ -52,3 +52,34 @@ def test_invalid_label():
     is_valid, err, _ = validate_event_payload(payload)
     assert is_valid is False
     assert "Invalid label" in err
+
+
+def test_leaning_event_may_have_null_trunk():
+    payload = {
+        "event_id": "9bbddfe2-0bf1-42a9-9ee2-419e104ad024",
+        "ts": "2026-12-18T16:50:00Z",
+        "seat_id": "S01",
+        "label": "leaning",
+        "angles": {"trunk": None},
+        "confidence": 0.91,
+        "model": "yolov8n-pose",
+    }
+    is_valid, err, data = validate_event_payload(payload)
+    assert is_valid is True
+    assert err == ""
+    assert data is not None and data["angles"]["trunk"] is None
+
+
+def test_rejects_non_numeric_trunk_angle():
+    payload = {
+        "event_id": "9bbddfe2-0bf1-42a9-9ee2-419e104ad025",
+        "ts": "2026-12-18T16:50:00Z",
+        "seat_id": "S01",
+        "label": "leaning",
+        "angles": {"trunk": "invalid"},
+        "confidence": 0.91,
+        "model": "yolov8n-pose",
+    }
+    is_valid, err, _ = validate_event_payload(payload)
+    assert is_valid is False
+    assert "angles.trunk" in err

@@ -31,7 +31,7 @@ Chỉ đổi qua skill `change-contract`.
 | `ts` | string ISO-8601 | **UTC** |
 | `seat_id` | string | Mã vị trí, không phải tên/MSSV |
 | `label` | string enum | Xem bên dưới (D-01) |
-| `angles.trunk` | number | **Độ**; có thể thiếu/null khi `label = unknown` (xác nhận ở D-02) |
+| `angles.trunk` | number \| null | **Độ**; có thể là `null` khi không đo được vector thân (ví dụ hông bị bàn che theo D-02), kể cả khi nhãn được phân loại bằng tín hiệu dự phòng hợp lệ (như `leaning` từ nghiêng vai) |
 | `confidence` | number | Khoảng 0–1 |
 | `model` | string | Tên model/phiên bản |
 
