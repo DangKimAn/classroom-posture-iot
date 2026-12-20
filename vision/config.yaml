@@ -14,12 +14,15 @@ posture_geometry:
   enable_arm_slouch_detection: true
   ignore_head_pitch_slouch: true
   hip_min_confidence: 0.60
+  # near_profile_nose_offset takes precedence when set; profile_nose_offset is fallback when unset.
   profile_nose_offset: 0.55
   near_profile_nose_offset: 0.35
-  single_side_min_confidence: 0.70
+  # Exploratory threshold for side-view single-hip coverage (live A/B: 0.70 -> 0.60).
+  single_side_min_confidence: 0.60
   single_side_max_trunk_angle: 55.0
   single_side_min_trunk_length: 20.0
   profile_head_forward_ratio: 0.18
+  side_shoulder_torso_ratio_max: 0.42
 publisher:
   interval_seconds: 1.0
   publish_on_change: true
@@ -27,16 +30,12 @@ display:
   upscale_width: 640
   upscale_height: 480
 seat_assignment:
-  mode: "auto"
+  mode: "manual"
 seat_regions:
+  # Coordinates match the raw ESP32-CAM frame size (320x240) verified from /video?view=raw.
   - seat_id: "S01"
-    left: 0
+    left: 60
     top: 0
     right: 320
-    bottom: 480
-  - seat_id: "S02"
-    left: 320
-    top: 0
-    right: 640
-    bottom: 480
+    bottom: 240
 

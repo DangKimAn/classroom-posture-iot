@@ -5,13 +5,18 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import logging
+from math import isfinite
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 try:  # Package execution: python -m vision.main
-    from .angle import is_lateral_lean, posture_signal_components
+    from .angle import (
+        detect_hip_occluded_front_leaning,
+        is_lateral_lean,
+        posture_signal_components,
+    )
     from .annotator import draw_annotations
     from .capture import VideoCaptureStream
     from .classifier import PostureClassifier
@@ -20,7 +25,11 @@ try:  # Package execution: python -m vision.main
     from .seat_assignment import assign_seat, assign_seats_dynamically, reference_point
     from .streamer import MjpegStreamer
 except ImportError:  # Direct script execution: python vision/main.py
-    from angle import is_lateral_lean, posture_signal_components
+    from angle import (
+        detect_hip_occluded_front_leaning,
+        is_lateral_lean,
+        posture_signal_components,
+    )
     from annotator import draw_annotations
     from capture import VideoCaptureStream
     from classifier import PostureClassifier
@@ -78,6 +87,19 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     mode = seat_cfg.get("mode", "auto")
     if mode not in ("auto", "manual"):
         raise ValueError("Invalid vision config: seat_assignment.mode must be 'auto' or 'manual'")
+    geometry = config.get("posture_geometry", {})
+    if not isinstance(geometry, dict):
+        raise ValueError("Invalid vision config: posture_geometry must be a dict")
+    if "side_shoulder_torso_ratio_max" in geometry:
+        raw_side_ratio = geometry["side_shoulder_torso_ratio_max"]
+        if isinstance(raw_side_ratio, bool):
+            raise ValueError("Invalid vision config: side_shoulder_torso_ratio_max must be a positive finite number")
+        try:
+            side_ratio = float(raw_side_ratio)
+        except (TypeError, ValueError) as error:
+            raise ValueError("Invalid vision config: side_shoulder_torso_ratio_max must be a positive finite number") from error
+        if not isfinite(side_ratio) or side_ratio <= 0:
+            raise ValueError("Invalid vision config: side_shoulder_torso_ratio_max must be a positive finite number")
     return config
 
 
@@ -106,18 +128,29 @@ def _process_ai_frame(
         return []
 
     geometry_config = config.get("posture_geometry", {})
+    side_ratio_max = float(geometry_config.get("side_shoulder_torso_ratio_max", 0.42))
+    near_profile_offset = geometry_config.get("near_profile_nose_offset", 0.35)
+    raw_poses = poses
     poses = [
         prepare_keypoints_for_geometry(
             pose,
             hip_min_confidence=float(geometry_config.get("hip_min_confidence", 0.60)),
             profile_nose_offset=float(geometry_config.get("profile_nose_offset", 0.55)),
-            near_profile_nose_offset=float(geometry_config.get("near_profile_nose_offset", 0.35)),
+            near_profile_nose_offset=float(near_profile_offset) if near_profile_offset is not None else None,
             single_side_min_confidence=float(geometry_config.get("single_side_min_confidence", 0.70)),
             single_side_max_trunk_angle=float(geometry_config.get("single_side_max_trunk_angle", 55.0)),
             single_side_min_trunk_length=float(geometry_config.get("single_side_min_trunk_length", 20.0)),
+            side_shoulder_torso_ratio_max=side_ratio_max,
         )
-        for pose in poses
+        for pose in raw_poses
     ]
+    dropped_by_pose = {
+        id(prepared): sorted(
+            name for name, point in raw.keypoints.items()
+            if point is not None and prepared.keypoints.get(name) is None
+        )
+        for raw, prepared in zip(raw_poses, poses)
+    }
     assigned_poses = assign_seats_dynamically(poses, mode=seat_mode, regions=seat_regions)
 
     geom_config = geometry_config
@@ -128,6 +161,7 @@ def _process_ai_frame(
     ignore_pitch = bool(geom_config.get("ignore_head_pitch_slouch", True))
 
     annotated_poses: list[dict[str, Any]] = []
+    debug_enabled = LOGGER.isEnabledFor(logging.DEBUG)
     for pose, seat_id in assigned_poses:
         signals = posture_signal_components(
             pose.keypoints,
@@ -137,6 +171,7 @@ def _process_ai_frame(
             enable_arm_slouch_detection=enable_arm,
             ignore_head_pitch_slouch=ignore_pitch,
             profile_head_forward_ratio=float(geom_config.get("profile_head_forward_ratio", 0.18)),
+            side_shoulder_torso_ratio_max=side_ratio_max,
         )
         angle = signals["composite_angle"]
         classifier_key = seat_id or "unassigned"
@@ -150,32 +185,113 @@ def _process_ai_frame(
             ),
         )
         if learned_classifier is None:
-            label, _ = classifier.classify(angle, is_lateral=is_lateral_lean(pose.keypoints))
+            if angle is None and detect_hip_occluded_front_leaning(
+                pose.keypoints,
+                side_shoulder_torso_ratio_max=side_ratio_max,
+            ):
+                raw_label = "leaning"
+                label = classifier.smooth_label(raw_label)
+            else:
+                label, raw_label = classifier.classify(
+                    angle,
+                    is_lateral=is_lateral_lean(
+                        pose.keypoints,
+                        side_shoulder_torso_ratio_max=side_ratio_max,
+                    ),
+                )
         else:
-            label = classifier.smooth_label(learned_classifier(pose) if angle is not None else "unknown")
+            raw_label = learned_classifier(pose) if angle is not None else "unknown"
+            label = classifier.smooth_label(raw_label)
             if angle is None:
                 label = "unknown"
+        published_angle = classifier.smooth_angle(angle)
 
         annotated_poses.append({
             "keypoints": pose.keypoints,
             "seat_id": seat_id,
             "label": label,
             "angle": angle,
+            "published_angle": published_angle,
             "signals": signals,
         })
 
-        if seat_id is None:
-            LOGGER.debug("Pose has no valid seat reference point; skipping event")
-            continue
+        mqtt_decision = "skip_unassigned"
+        if seat_id is not None:
+            previous = last_published.get(seat_id)
+            now = time.monotonic()
+            changed = previous is None or previous[0] != label
+            due = previous is None or now - previous[1] >= publisher_config["interval_seconds"]
+            if due or (publisher_config["publish_on_change"] and changed):
+                event = build_event(seat_id, label, published_angle, pose.confidence, classifier_name or model_config["name"])
+                if publisher.publish(event):
+                    last_published[seat_id] = (label, now)
+                    mqtt_decision = "PUB"
+                else:
+                    mqtt_decision = "pub_fail"
+            else:
+                mqtt_decision = "skip"
 
-        previous = last_published.get(seat_id)
-        now = time.monotonic()
-        changed = previous is None or previous[0] != label
-        due = previous is None or now - previous[1] >= publisher_config["interval_seconds"]
-        if due or (publisher_config["publish_on_change"] and changed):
-            event = build_event(seat_id, label, angle, pose.confidence, classifier_name or model_config["name"])
-            if publisher.publish(event):
-                last_published[seat_id] = (label, now)
+        if debug_enabled:
+            def _f(val: Any, digits: int = 1) -> str:
+                return f"{float(val):.{digits}f}" if isinstance(val, (int, float)) else "--"
+
+            sh_l = pose.keypoints.get("left_shoulder")
+            sh_r = pose.keypoints.get("right_shoulder")
+            nose_pt = pose.keypoints.get("nose")
+            nose_off_val: float | None = None
+            if sh_l is not None and sh_r is not None and nose_pt is not None:
+                w_sh = ((sh_r[0] - sh_l[0]) ** 2 + (sh_r[1] - sh_l[1]) ** 2) ** 0.5
+                if w_sh > 1e-3:
+                    nose_off_val = abs(nose_pt[0] - (sh_l[0] + sh_r[0]) / 2.0) / w_sh
+            nose_off_str = f"{nose_off_val:.2f}" if nose_off_val is not None else "--"
+
+            kp_confs = pose.keypoint_confidences or {}
+
+            def _ear_str(name: str) -> str:
+                if pose.keypoints.get(name) is None:
+                    return "--"
+                conf_val = kp_confs.get(name)
+                return f"{float(conf_val):.2f}" if isinstance(conf_val, (int, float)) else "ok"
+
+            ears_str = f"{_ear_str('left_ear')}/{_ear_str('right_ear')}"
+
+            def _raw_conf_str(name: str) -> str:
+                conf_val = kp_confs.get(name)
+                return f"{float(conf_val):.2f}" if isinstance(conf_val, (int, float)) else "--"
+
+            hips_str = f"{_raw_conf_str('left_hip')}/{_raw_conf_str('right_hip')}"
+
+            LOGGER.debug(
+                "Telemetry seat=%s view=%s conf=%.2f dropped=%s nose_off=%s ears=%s hips=%s "
+                "T=%s N=%s F=%s A=%s S=%s R=%s D=%s H=%s | "
+                "base=%s fwd=%s pitch=%s phead=%s armU=%s -> comp=%s | "
+                "raw=%s smooth=%s pub_ang=%s mqtt=%s",
+                seat_id or "--",
+                signals.get("view", "--"),
+                pose.confidence,
+                dropped_by_pose.get(id(pose), []),
+                nose_off_str,
+                ears_str,
+                hips_str,
+                _f(signals.get("trunk_angle")),
+                _f(signals.get("head_shoulder_angle")),
+                _f(signals.get("head_forward_ratio")),
+                _f(signals.get("arm_support_angle")),
+                _f(signals.get("shoulder_tilt_angle")),
+                _f(signals.get("torso_ratio"), 2),
+                _f(signals.get("head_drop_ratio")),
+                _f(signals.get("head_height_ratio")),
+                _f(signals.get("base_angle")),
+                _f(signals.get("forward_angle")),
+                _f(signals.get("pitch_angle")),
+                _f(signals.get("profile_head_angle")),
+                _f(signals.get("arm_used_angle")),
+                _f(angle),
+                raw_label,
+                label,
+                _f(published_angle),
+                mqtt_decision,
+            )
 
     return annotated_poses
 
@@ -288,7 +404,11 @@ def main() -> None:
     parser.add_argument("--classifier-checkpoint", type=Path, help="Local three-class checkpoint (use python -m vision.main)")
     parser.add_argument("--no-smoothing", action="store_true", help="Classify each frame independently, like Posture Lab")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO)
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.INFO,
+        format="%(asctime)s %(levelname)s:%(name)s:%(message)s",
+        datefmt="%H:%M:%S",
+    )
     config = load_config(args.config)
     if args.no_smoothing:
         config["classifier"]["smoothing_window"] = 1

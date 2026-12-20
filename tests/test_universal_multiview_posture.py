@@ -168,7 +168,7 @@ def test_head_occluded_upright_with_wrist_near_hip(wrist_y):
 
 
 def test_scenario_a_desk_occluded_oblique_and_front():
-    """Verify desk occlusion: upright sitting is upright, head drop to desk is slouching."""
+    """Verify desk occlusion under Policy 2A (D-02): missing both hips returns None (unknown)."""
     # Oblique upright (ears align with near shoulder)
     kps_desk_upright = {
         "nose": (480.0, 207.0),
@@ -178,22 +178,18 @@ def test_scenario_a_desk_occluded_oblique_and_front():
         "left_hip": None,
         "right_hip": None,
     }
-    angle_upright = trunk_angle_from_keypoints(kps_desk_upright)
-    assert angle_upright is not None
-    assert angle_upright <= 15.0
+    assert trunk_angle_from_keypoints(kps_desk_upright) is None
 
-    # Oblique head drop (bowing down over desk to sleep/read)
+    # Oblique head drop (bowing down over desk) without hips must not conclude slouching
     kps_desk_bowed = {
-        "nose": (480.0, 320.0),       # nose drops 110px below ears
+        "nose": (480.0, 320.0),
         "right_ear": (320.0, 210.0),
         "left_shoulder": (620.0, 337.0),
         "right_shoulder": (270.0, 415.0),
         "left_hip": None,
         "right_hip": None,
     }
-    angle_bowed = trunk_angle_from_keypoints(kps_desk_bowed)
-    assert angle_bowed is not None
-    assert angle_bowed >= 25.0
+    assert trunk_angle_from_keypoints(kps_desk_bowed) is None
 
 
 def test_scenario_c_back_view_180_degrees():
@@ -241,7 +237,9 @@ def test_frontal_foreshortening_requires_both_hips(visible_side):
     hidden_side = "right" if visible_side == "left" else "left"
     keypoints[f"{hidden_side}_hip"] = None
 
-    assert trunk_angle_from_keypoints(keypoints) == pytest.approx(11.05, abs=0.05)
+    # D-02 (Step 1): confirmed front view requires both hips; 1-hip front returns None
+    # rather than jumping from >=40 deg foreshortening down to ~11 deg ipsilateral angle.
+    assert trunk_angle_from_keypoints(keypoints) is None
 
 
 def test_oblique_single_hip_visible_upright_is_not_leaning():
@@ -292,16 +290,13 @@ def test_front_view_looking_straight_at_camera_is_upright():
         "left_hip": None,
         "right_hip": None,
     }
+    # Policy 2A (D-02): missing both hips returns None -> unknown rather than inferring from head/neck alone.
     angle = trunk_angle_from_keypoints(kps_front_straight)
-    assert angle is not None
-    assert angle <= 15.0, f"Expected upright angle <= 15.0, got {angle}"
-
-    is_lat = is_lateral_lean(kps_front_straight)
-    assert not is_lat
+    assert angle is None
 
     clf = PostureClassifier(upright_max=15.0, slouching_min=20.0, leaning_min=20.0, window_size=3)
-    raw_label = clf.classify_raw(angle, is_lateral=is_lat)
-    assert raw_label == "upright"
+    raw_label = clf.classify_raw(angle, is_lateral=is_lateral_lean(kps_front_straight))
+    assert raw_label == "unknown"
 
 
 def test_classroom_writing_posture_with_straight_spine_is_upright():
@@ -518,3 +513,258 @@ def test_oblique_upright_does_not_promote_normal_head_or_arm_geometry():
     assert signals["arm_support_angle"] == 0.0
     assert signals["composite_angle"] is not None
     assert signals["composite_angle"] <= 15.0
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0])
+def test_side_view_two_shoulders_wide_px_detected_as_side_across_resolutions(scale):
+    """A 90-degree profile with both shoulders >= 25px must still classify as 'side' via w_sh/h_torso."""
+    keypoints_without_head = {
+        "nose": None,
+        "left_ear": None,
+        "right_ear": None,
+        "left_shoulder": (160.0 * scale, 20.0 * scale),
+        "right_shoulder": (195.0 * scale, 25.0 * scale),   # w_sh = 35.4*scale (>=25px)
+        "left_hip": (155.0 * scale, 180.0 * scale),
+        "right_hip": (185.0 * scale, 182.0 * scale),       # h_torso ~ 158.5*scale -> ratio ~ 0.22 <= 0.42
+    }
+    assert detect_body_view_angle(keypoints_without_head) == "side"
+
+    keypoints_with_head = dict(keypoints_without_head)
+    keypoints_with_head["nose"] = (120.0 * scale, 10.0 * scale)
+    keypoints_with_head["left_ear"] = (150.0 * scale, 12.0 * scale)
+    assert detect_body_view_angle(keypoints_with_head) == "side"
+
+
+def test_side_view_forward_slouch_with_two_shoulders_not_mislabeled_as_leaning():
+    """In 90-degree side view, forward trunk flexion >= 25° must classify as slouching, not leaning."""
+    keypoints = {
+        "nose": (210.0, 75.0),
+        "left_ear": (245.0, 72.0),         # head level (dy_nose = 3 <= 15), looking forward
+        "right_ear": None,
+        "left_shoulder": (260.0, 110.0),
+        "right_shoulder": (300.0, 112.0),  # w_sh = 40.0 (>= 25px)
+        "left_hip": (365.0, 290.0),
+        "right_hip": (405.0, 292.0),       # h_torso ~ 208.8 -> w_sh/h_torso ~ 0.19 <= 0.42; trunk ~ 30.3°
+        "left_elbow": (240.0, 190.0),
+        "left_wrist": (200.0, 210.0),      # hands on desk (above hip)
+    }
+
+    assert detect_body_view_angle(keypoints) == "side"
+    assert not is_lateral_lean(keypoints)
+
+    angle = trunk_angle_from_keypoints(keypoints)
+    assert angle is not None
+    assert angle >= 25.0
+
+    clf = PostureClassifier(upright_max=15.0, slouching_min=25.0, leaning_min=20.0, window_size=3)
+    assert clf.classify_raw(angle, is_lateral=is_lateral_lean(keypoints)) == "slouching"
+
+
+def test_side_view_arm_slouch_uses_torso_height_not_narrow_shoulder_width():
+    """In 90-degree side view with both shoulders, a minor wrist dip below hip must scale by h_torso."""
+    keypoints = {
+        "nose": None,
+        "left_ear": None,
+        "right_ear": None,
+        "left_shoulder": (200.0, 60.0),
+        "right_shoulder": (235.0, 60.0),   # w_sh = 35px (narrow in side view)
+        "left_hip": (200.0, 260.0),
+        "right_hip": (235.0, 260.0),       # h_torso = 200px (w_sh/h_torso = 0.175 -> side)
+        "left_elbow": (210.0, 150.0),
+        "left_wrist": (215.0, 270.0),      # 10px below hip: 10/200 = 0.05 < 0.10 (would be 0.29 if divided by w_sh!)
+    }
+
+    assert estimate_arm_slouch_angle(keypoints) == 0.0
+
+
+def test_oblique_near_ratio_boundary_and_single_hip_not_misclassified_as_side():
+    """Oblique poses just above the 0.42 ratio (including single-hip) must stay 'oblique' and retain expected hips."""
+    from vision.pose_estimator import Pose, prepare_keypoints_for_geometry
+
+    # w_sh = 90px, h_torso = 200px -> ratio = 0.45 (> 0.42), nose_offset = 25/90 = 0.278 (< 0.35)
+    oblique_boundary = {
+        "nose": (225.0, 20.0),
+        "left_shoulder": (245.0, 60.0),
+        "right_shoulder": (155.0, 60.0),
+        "left_hip": (240.0, 260.0),
+        "right_hip": (160.0, 260.0),
+    }
+    assert detect_body_view_angle(oblique_boundary) == "oblique"
+    prepared_boundary = prepare_keypoints_for_geometry(
+        Pose(
+            keypoints=oblique_boundary,
+            confidence=0.88,
+            keypoint_confidences={
+                "left_shoulder": 0.90, "right_shoulder": 0.88,
+                "left_hip": 0.85, "right_hip": 0.84,
+            },
+        )
+    )
+    assert prepared_boundary.keypoints["left_hip"] == (240.0, 260.0)
+    assert prepared_boundary.keypoints["right_hip"] == (160.0, 260.0)
+
+    # Single-hip oblique pose: w_sh = 96px, ipsilateral h_torso = 200px -> ratio = 0.48 (> 0.42)
+    oblique_single_hip = {
+        "nose": (225.0, 20.0),
+        "left_shoulder": (248.0, 60.0),
+        "right_shoulder": (152.0, 60.0),
+        "left_hip": (248.0, 260.0),
+        "right_hip": None,
+    }
+    assert detect_body_view_angle(oblique_single_hip) == "oblique"
+    prepared_single = prepare_keypoints_for_geometry(
+        Pose(
+            keypoints=oblique_single_hip,
+            confidence=0.88,
+            keypoint_confidences={
+                "left_shoulder": 0.90, "right_shoulder": 0.86,
+                "left_hip": 0.85, "right_hip": 0.20,
+            },
+        )
+    )
+    assert prepared_single.keypoints["left_hip"] == (248.0, 260.0)
+    assert prepared_single.keypoints["right_hip"] is None
+
+
+def test_side_view_arm_signal_does_not_alone_trigger_slouching_without_forward_head():
+    """In side view with visible non-forward head (F <= 0), arm support alone must not push composite_angle to slouching."""
+    keypoints = {
+        "nose": (338.0, 132.0),
+        "left_ear": None,
+        "right_ear": (318.0, 128.0),
+        "left_shoulder": None,
+        "right_shoulder": (300.0, 180.0),
+        "left_hip": None,
+        "right_hip": (348.0, 332.0),       # slight recline (~17.5 deg), head behind hip (F < 0)
+        "left_elbow": None,
+        "right_elbow": (310.0, 322.0),     # long upper arm -> arm_support_angle > 25 deg
+        "left_wrist": None,
+        "right_wrist": (340.0, 302.0),
+    }
+
+    signals = posture_signal_components(keypoints)
+
+    assert signals["view"] == "side"
+    assert signals["head_forward_ratio"] is not None and signals["head_forward_ratio"] <= 0.0
+    assert signals["arm_support_angle"] >= 25.0
+    assert signals["arm_used_angle"] == 0.0
+    assert signals["composite_angle"] is not None
+    assert signals["composite_angle"] <= 15.0
+
+
+def test_front_view_ignore_head_pitch_slouch_skips_head_drop_when_both_hips_visible():
+    """With both hips visible and ignore_head_pitch_slouch=True, head drop alone must not inflate forward slouch."""
+    # Upright front torso (R = 140/100 = 1.40 -> fwd_trunk = 0 deg), but head dropped close to shoulders (h_head/w_sh = 0.25)
+    keypoints = {
+        "nose": (300.0, 175.0),
+        "left_ear": (320.0, 155.0),
+        "right_ear": (280.0, 155.0),
+        "left_shoulder": (350.0, 180.0),
+        "right_shoulder": (250.0, 180.0),
+        "left_hip": (350.0, 320.0),
+        "right_hip": (250.0, 320.0),
+    }
+
+    angle_ignored = trunk_angle_from_keypoints(keypoints, ignore_head_pitch_slouch=True)
+    angle_included = trunk_angle_from_keypoints(keypoints, ignore_head_pitch_slouch=False)
+
+    assert angle_ignored is not None and angle_ignored <= 15.0
+    assert angle_included is not None and angle_included >= 40.0
+
+
+def test_posture_signal_components_exposes_exact_internal_angle_breakdown():
+    """Debug signal dict must expose actual computed base/forward/pitch/profile_head/arm_used components."""
+    keypoints = {
+        "nose": (300.0, 140.0),
+        "left_ear": (320.0, 130.0),
+        "right_ear": (280.0, 130.0),
+        "left_shoulder": (350.0, 180.0),
+        "right_shoulder": (250.0, 180.0),
+        "left_hip": (350.0, 295.0),
+        "right_hip": (250.0, 295.0),
+    }
+
+    signals = posture_signal_components(keypoints)
+
+    for key in ("base_angle", "forward_angle", "pitch_angle", "profile_head_angle", "arm_used_angle"):
+        assert key in signals
+    assert signals["forward_angle"] is not None and signals["forward_angle"] >= 25.0
+    assert signals["composite_angle"] == pytest.approx(
+        max(
+            float(signals["base_angle"] or 0.0),
+            float(signals["forward_angle"] or 0.0),
+            float(signals["pitch_angle"] or 0.0),
+            float(signals["profile_head_angle"] or 0.0),
+            float(signals["arm_used_angle"] or 0.0),
+        ),
+        abs=1e-6,
+    )
+
+
+@pytest.mark.parametrize("facing", [1.0, -1.0])
+def test_side_view_signed_trunk_distinguishes_forward_slouch_from_backward_tilt_both_directions(facing):
+    """In side view facing either left or right, backward/hip-forward tilt stays upright while forward slouch stays slouching."""
+    def pt(dx: float, y: float) -> tuple[float, float]:
+        return (300.0 + facing * dx, y)
+
+    # Backward / hip-forward offset (~18.4 deg behind vertical) with head upright -> upright (not unknown/leaning)
+    side_backward = {
+        "nose": pt(22.0, 128.0),
+        "left_ear": pt(0.0, 125.0) if facing < 0 else None,
+        "right_ear": pt(0.0, 125.0) if facing > 0 else None,
+        "left_shoulder": pt(0.0, 180.0) if facing < 0 else None,
+        "right_shoulder": pt(0.0, 180.0) if facing > 0 else None,
+        "left_hip": pt(50.0, 330.0) if facing < 0 else None,
+        "right_hip": pt(50.0, 330.0) if facing > 0 else None,
+    }
+    angle_back = trunk_angle_from_keypoints(side_backward)
+    assert angle_back is not None
+    assert angle_back <= 15.0
+
+    # Forward slouch (~28.6 deg forward of vertical) -> still slouching (>= 25 deg)
+    side_forward = {
+        "nose": pt(22.0, 128.0),
+        "left_ear": pt(0.0, 125.0) if facing < 0 else None,
+        "right_ear": pt(0.0, 125.0) if facing > 0 else None,
+        "left_shoulder": pt(0.0, 180.0) if facing < 0 else None,
+        "right_shoulder": pt(0.0, 180.0) if facing > 0 else None,
+        "left_hip": pt(-82.0, 330.0) if facing < 0 else None,
+        "right_hip": pt(-82.0, 330.0) if facing > 0 else None,
+    }
+    angle_fwd = trunk_angle_from_keypoints(side_forward)
+    assert angle_fwd is not None
+    assert angle_fwd >= 25.0
+    assert not is_lateral_lean(side_forward)
+    clf = PostureClassifier(upright_max=15.0, slouching_min=25.0, leaning_min=20.0, window_size=3)
+    assert clf.classify_raw(angle_fwd, is_lateral=is_lateral_lean(side_forward)) == "slouching"
+
+    # Deep backward recline (~28.6 deg backward) -> leaning (NOT upright and NOT slouching)
+    side_deep_recline = {
+        "nose": pt(22.0, 128.0),
+        "left_ear": pt(0.0, 125.0) if facing < 0 else None,
+        "right_ear": pt(0.0, 125.0) if facing > 0 else None,
+        "left_shoulder": pt(0.0, 180.0) if facing < 0 else None,
+        "right_shoulder": pt(0.0, 180.0) if facing > 0 else None,
+        "left_hip": pt(82.0, 330.0) if facing < 0 else None,
+        "right_hip": pt(82.0, 330.0) if facing > 0 else None,
+    }
+    angle_recline = trunk_angle_from_keypoints(side_deep_recline)
+    assert angle_recline is not None
+    assert angle_recline >= 25.0
+    assert is_lateral_lean(side_deep_recline)
+    assert clf.classify_raw(angle_recline, is_lateral=is_lateral_lean(side_deep_recline)) == "leaning"
+
+
+def test_side_view_falls_back_to_unsigned_trunk_when_ear_missing():
+    """When ear is missing and facing direction is unknown, side view must not guess sign."""
+    side_no_ear = {
+        "nose": (322.0, 128.0),
+        "left_ear": None,
+        "right_ear": None,
+        "left_shoulder": None,
+        "right_shoulder": (300.0, 180.0),
+        "left_hip": None,
+        "right_hip": (350.0, 330.0),  # ~18.43 deg unsigned
+    }
+    angle = trunk_angle_from_keypoints(side_no_ear)
+    assert angle == pytest.approx(18.435, abs=0.05)

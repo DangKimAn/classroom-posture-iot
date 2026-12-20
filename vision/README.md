@@ -55,11 +55,16 @@ low-confidence points produce `unknown`; no identity tracking is used.
 
 Before geometry, the pipeline applies a hip quality gate. A hip below
 `posture_geometry.hip_min_confidence` is removed. In profile-like views, detected
-from the nose offset, the far hip is removed so the
-ipsilateral shoulder-hip line is used instead of a misleading hip midpoint.
-For profile views, forward head displacement relative to the hip is also used
-as a complementary slouch signal. These gates are defensive heuristics and
-still require labeled evaluation.
+either by the scale-invariant shoulder-to-torso ratio
+(`posture_geometry.side_shoulder_torso_ratio_max`, default `0.42`, falling back
+to `< 25 px` when hips are unavailable) or from the nose offset
+(`near_profile_nose_offset` when set, otherwise `profile_nose_offset`), the far
+shoulder/hip is removed so the ipsilateral shoulder-hip line is used instead of
+a misleading hip midpoint. For profile views, forward head displacement relative
+to the hip is also used as a complementary slouch signal, and horizontal
+shoulder-hip offset is not treated as lateral lean (`is_lateral_lean` returns
+`False`). These gates are defensive heuristics and still require labeled
+evaluation.
 
 For a 90-degree side camera, Vision exposes four explainable signals on the
 debug overlay as `T/N/F/A`: trunk angle from the visible shoulder-hip pair,
@@ -73,7 +78,10 @@ distinct so the two labels remain reachable.
 Thresholds are experimental 2D-image parameters, not a health assessment:
 `<=15` is `upright`, `20.. <25` is `leaning`, `>=25` is `slouching`, and the
 intermediate uncertainty band is `unknown`. Majority voting runs over the
-configured latest frames.
+configured latest frames. The debug MJPEG overlay keeps the instantaneous
+per-frame angle, while published MQTT `angles.trunk` reports the median of valid
+finite angles in the same `smoothing_window` (or `null` when invalid/`None`
+samples form a strict majority of the samples currently in the window).
 
 ## Contract and assumptions
 

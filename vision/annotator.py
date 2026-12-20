@@ -118,7 +118,8 @@ def draw_annotations(
             for k, v in raw_keypoints.items()
         }
         label = item.get("label", "unknown")
-        angle = item.get("angle")
+        angle = item.get("published_angle") if "published_angle" in item else item.get("angle")
+        raw_angle = item.get("angle") if "published_angle" in item else None
         seat_id = item.get("seat_id")
         signals = item.get("signals", {})
         color = COLOR_MAP.get(label, COLOR_MAP["unknown"])
@@ -165,6 +166,11 @@ def draw_annotations(
         anchor = sh_pt or hip_pt or keypoints.get("nose")
         if anchor is not None:
             angle_str = f"{angle:.1f} deg" if angle is not None else "--"
+            if (
+                raw_angle is not None
+                and (angle is None or abs(float(raw_angle) - float(angle)) >= 0.5)
+            ):
+                angle_str = f"{angle_str} (raw {raw_angle:.1f})"
             seat_str = f"[{seat_id}] " if seat_id else ""
             badge_text = f"{seat_str}{label.upper()} {angle_str}"
 

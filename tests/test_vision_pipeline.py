@@ -66,8 +66,11 @@ def test_classifier_boundaries_and_smoothing():
     classifier = PostureClassifier(window_size=3)
     assert classifier.classify_raw(15.0) == "upright"
     assert classifier.classify_raw(19.9) == "unknown"
-    assert classifier.classify_raw(20.0) == "leaning"
-    assert classifier.classify_raw(25.0) == "slouching"
+    assert classifier.classify_raw(20.0, is_lateral=False) == "unknown"
+    assert classifier.classify_raw(24.9, is_lateral=False) == "unknown"
+    assert classifier.classify_raw(20.0, is_lateral=True) == "leaning"
+    assert classifier.classify_raw(25.0, is_lateral=True) == "leaning"
+    assert classifier.classify_raw(25.0, is_lateral=False) == "slouching"
     assert classifier.classify(None)[0] == "unknown"
     assert classifier.classify(10.0)[0] == "upright"
     assert classifier.classify(10.0)[0] == "upright"
@@ -251,6 +254,180 @@ def test_near_profile_rejects_side_with_invalid_trunk_vector():
 
     assert prepared.keypoints["left_hip"] is None
     assert prepared.keypoints["right_hip"] is None
+
+
+def test_side_view_without_head_filters_far_side_by_ratio():
+    pose = Pose(
+        keypoints={
+            "nose": None,
+            "left_shoulder": (160.0, 20.0), "right_shoulder": (195.0, 25.0),
+            "left_hip": (155.0, 180.0), "right_hip": (185.0, 182.0),
+        },
+        confidence=0.85,
+        keypoint_confidences={
+            "left_shoulder": 0.92, "right_shoulder": 0.78,
+            "left_hip": 0.89, "right_hip": 0.74,
+        },
+    )
+
+    prepared = prepare_keypoints_for_geometry(pose)
+
+    assert prepared.keypoints["left_shoulder"] == (160.0, 20.0)
+    assert prepared.keypoints["left_hip"] == (155.0, 180.0)
+    assert prepared.keypoints["right_shoulder"] is None
+    assert prepared.keypoints["right_hip"] is None
+
+
+def test_side_view_empty_confidence_map_falls_back_to_pose_confidence():
+    pose = Pose(
+        keypoints={
+            "nose": None,
+            "left_shoulder": (160.0, 20.0), "right_shoulder": (195.0, 25.0),
+            "left_hip": (155.0, 180.0), "right_hip": (185.0, 182.0),
+        },
+        confidence=0.85,
+        keypoint_confidences={},
+    )
+
+    prepared = prepare_keypoints_for_geometry(pose)
+
+    assert (prepared.keypoints["left_hip"] is not None) ^ (prepared.keypoints["right_hip"] is not None)
+
+
+def test_classifier_smooth_angle_median_and_invalid_majority():
+    clf = PostureClassifier(window_size=3)
+    # Startup warmup: 1 valid, then 1 invalid (tie is not strict majority), then 2 invalid (strict majority)
+    assert clf.smooth_angle(10.0) == pytest.approx(10.0)
+    assert clf.smooth_angle(None) == pytest.approx(10.0)
+    assert clf.smooth_angle(float("nan")) is None
+
+    # Rejects bool, inf, negative as invalid
+    clf_invalid = PostureClassifier(window_size=3)
+    assert clf_invalid.smooth_angle(True) is None
+    assert clf_invalid.smooth_angle(float("inf")) is None
+    assert clf_invalid.smooth_angle(-5.0) is None
+
+    # Single-frame outlier spike is rejected by window median
+    clf_spike = PostureClassifier(window_size=3)
+    assert clf_spike.smooth_angle(5.0) == pytest.approx(5.0)
+    assert clf_spike.smooth_angle(6.0) == pytest.approx(5.5)
+    assert clf_spike.smooth_angle(26.44) == pytest.approx(6.0)
+
+    # Window size 1 passes through exact angle or None
+    clf_one = PostureClassifier(window_size=1)
+    assert clf_one.smooth_angle(14.5) == pytest.approx(14.5)
+    assert clf_one.smooth_angle(None) is None
+
+
+def test_process_ai_frame_publishes_median_angle_and_keeps_raw_overlay():
+    import numpy as np
+    from unittest.mock import MagicMock
+    from main import _process_ai_frame
+
+    config = {
+        "model": {"name": "yolov8n-pose.pt", "keypoint_confidence": 0.5, "imgsz": 320},
+        "classifier": {"upright_max": 15, "leaning_min": 20, "slouching_min": 25, "smoothing_window": 3},
+        "publisher": {"interval_seconds": 0.0001, "publish_on_change": True},
+        "seat_regions": [{"seat_id": "S01", "left": 0, "top": 0, "right": 500, "bottom": 500}],
+    }
+    upright_pose = Pose(
+        keypoints={
+            "left_shoulder": (160.0, 50.0), "right_shoulder": (190.0, 50.0),
+            "left_hip": (160.0, 210.0), "right_hip": (190.0, 210.0),
+        },
+        confidence=0.92,
+    )
+    spike_pose = Pose(
+        keypoints={
+            "left_shoulder": (250.0, 50.0), "right_shoulder": (280.0, 50.0),
+            "left_hip": (160.0, 210.0), "right_hip": (190.0, 210.0),
+        },
+        confidence=0.92,
+    )
+
+    mock_estimator = MagicMock()
+    mock_publisher = MagicMock()
+    mock_publisher.publish.return_value = True
+    classifiers = {}
+    last_published = {}
+    frame = np.zeros((300, 300, 3), dtype=np.uint8)
+
+    for pose in (upright_pose, upright_pose, spike_pose):
+        mock_estimator.infer.return_value = [pose]
+        last_published.clear()
+        annotated = _process_ai_frame(frame, mock_estimator, config, classifiers, mock_publisher, last_published)
+
+    # Frame 3 has raw spike ~29.4° on overlay, but published label is upright and published angle is window median (0.0°)
+    assert mock_publisher.publish.call_count == 3
+    assert annotated[0]["angle"] > 25.0
+    assert annotated[0]["label"] == "upright"
+    last_event = mock_publisher.publish.call_args.args[0]
+    assert last_event["label"] == "upright"
+    assert last_event["angles"]["trunk"] == pytest.approx(0.0, abs=0.1)
+
+
+def test_process_ai_frame_respects_publish_on_change_and_interval_with_median_angle(monkeypatch):
+    import numpy as np
+    from unittest.mock import MagicMock
+    import main as vision_main
+
+    config = {
+        "model": {"name": "yolov8n-pose.pt", "keypoint_confidence": 0.5, "imgsz": 320},
+        "classifier": {"upright_max": 15, "leaning_min": 20, "slouching_min": 25, "smoothing_window": 3},
+        "publisher": {"interval_seconds": 1.0, "publish_on_change": True},
+        "seat_regions": [{"seat_id": "S01", "left": 0, "top": 0, "right": 500, "bottom": 500}],
+    }
+    upright_pose = Pose(
+        keypoints={
+            "left_shoulder": (160.0, 50.0), "right_shoulder": (190.0, 50.0),
+            "left_hip": (160.0, 210.0), "right_hip": (190.0, 210.0),
+        },
+        confidence=0.92,
+    )
+    spike_pose = Pose(
+        keypoints={
+            "left_shoulder": (250.0, 50.0), "right_shoulder": (280.0, 50.0),
+            "left_hip": (160.0, 210.0), "right_hip": (190.0, 210.0),
+        },
+        confidence=0.92,
+    )
+
+    timestamps = iter([10.0, 10.2, 10.4, 11.1])
+    monkeypatch.setattr(vision_main.time, "monotonic", lambda: next(timestamps))
+
+    mock_estimator = MagicMock()
+    mock_publisher = MagicMock()
+    mock_publisher.publish.return_value = True
+    classifiers = {}
+    last_published = {}
+    frame = np.zeros((300, 300, 3), dtype=np.uint8)
+
+    # Frame 1 (t=10.0): initial publish
+    mock_estimator.infer.return_value = [upright_pose]
+    vision_main._process_ai_frame(frame, mock_estimator, config, classifiers, mock_publisher, last_published)
+    assert mock_publisher.publish.call_count == 1
+
+    # Frame 2 (t=10.2): same label within interval -> suppressed
+    mock_estimator.infer.return_value = [upright_pose]
+    vision_main._process_ai_frame(frame, mock_estimator, config, classifiers, mock_publisher, last_published)
+    assert mock_publisher.publish.call_count == 1
+
+    # Frame 3 (t=10.4): raw spike > 25°, smoothed label stays upright -> suppressed by publish_on_change
+    mock_estimator.infer.return_value = [spike_pose]
+    annotated_spike = vision_main._process_ai_frame(
+        frame, mock_estimator, config, classifiers, mock_publisher, last_published,
+    )
+    assert annotated_spike[0]["angle"] > 25.0
+    assert annotated_spike[0]["label"] == "upright"
+    assert mock_publisher.publish.call_count == 1
+
+    # Frame 4 (t=11.1): interval elapsed -> publishes upright with window median angle (0.0°), not the spike
+    mock_estimator.infer.return_value = [upright_pose]
+    vision_main._process_ai_frame(frame, mock_estimator, config, classifiers, mock_publisher, last_published)
+    assert mock_publisher.publish.call_count == 2
+    published_event = mock_publisher.publish.call_args.args[0]
+    assert published_event["label"] == "upright"
+    assert published_event["angles"]["trunk"] == pytest.approx(0.0, abs=0.1)
 
 
 def test_capture_reconnects_after_read_failure(monkeypatch):

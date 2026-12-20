@@ -39,6 +39,19 @@ def assign_seat(point: tuple[float, float] | None, regions: Sequence[Mapping[str
     return None
 
 
+UPPER_BODY_ANCHOR_POINTS = ("left_shoulder", "right_shoulder", "nose", "left_ear", "right_ear")
+CORE_BODY_POINTS = (*UPPER_BODY_ANCHOR_POINTS, "left_hip", "right_hip")
+
+
+def _pose_seat_quality(pose: Any) -> tuple[int, int, float]:
+    """Rank candidate poses in a seat by upper-body keypoint completeness, then confidence."""
+    keypoints = getattr(pose, "keypoints", None) or {}
+    upper_count = sum(1 for name in UPPER_BODY_ANCHOR_POINTS if keypoints.get(name) is not None)
+    core_count = sum(1 for name in CORE_BODY_POINTS if keypoints.get(name) is not None)
+    confidence = float(getattr(pose, "confidence", 0.0) or 0.0)
+    return (upper_count, core_count, confidence)
+
+
 def assign_seats_dynamically(
     poses: Sequence[Any],
     mode: str = "auto",
@@ -52,10 +65,31 @@ def assign_seats_dynamically(
       and assigns consecutive seat IDs (S01, S02, ..., S0N).
 
     In "manual" mode:
-      Uses the legacy region bounding box matching against `regions`.
+      Maps poses to configured `regions` and keeps at most one best candidate pose per
+      `seat_id` (ranked by upper-body keypoint completeness, total core keypoints, then
+      confidence) so background ghost poses cannot contaminate a seat's temporal smoother.
     """
     if mode == "manual" and regions:
-        return [(pose, assign_seat(reference_point(pose.keypoints), regions)) for pose in poses]
+        raw_seats: list[str | None] = []
+        best_index_by_seat: dict[str, tuple[int, tuple[int, int, float]]] = {}
+        for idx, pose in enumerate(poses):
+            quality = _pose_seat_quality(pose)
+            # Reject poses with zero confidence or no upper-body anchor (e.g. lone stray hip).
+            if quality[0] < 1 or quality[2] <= 0.0:
+                raw_seats.append(None)
+                continue
+            seat_id = assign_seat(reference_point(pose.keypoints), regions)
+            raw_seats.append(seat_id)
+            if seat_id is not None:
+                current_best = best_index_by_seat.get(seat_id)
+                if current_best is None or quality > current_best[1]:
+                    best_index_by_seat[seat_id] = (idx, quality)
+
+        winners = {best_idx for best_idx, _ in best_index_by_seat.values()}
+        return [
+            (pose, seat_id if idx in winners else None)
+            for idx, (pose, seat_id) in enumerate(zip(poses, raw_seats))
+        ]
 
     # Auto mode: extract valid reference points and sort by X (left to right)
     valid_with_pts: list[tuple[Any, tuple[float, float]]] = []

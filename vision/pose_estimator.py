@@ -6,6 +6,19 @@ from dataclasses import dataclass
 import math
 from typing import Any
 
+try:
+    from .angle import (
+        DEFAULT_SIDE_SHOULDER_TORSO_RATIO_MAX,
+        detect_body_view_angle,
+        is_side_view_geometry,
+    )
+except ImportError:
+    from angle import (
+        DEFAULT_SIDE_SHOULDER_TORSO_RATIO_MAX,
+        detect_body_view_angle,
+        is_side_view_geometry,
+    )
+
 
 @dataclass(frozen=True)
 class Pose:
@@ -84,10 +97,11 @@ def prepare_keypoints_for_geometry(
     pose: Pose,
     hip_min_confidence: float = 0.60,
     profile_nose_offset: float = 0.55,
-    near_profile_nose_offset: float = 0.35,
+    near_profile_nose_offset: float | None = 0.35,
     single_side_min_confidence: float = 0.70,
     single_side_max_trunk_angle: float = 55.0,
     single_side_min_trunk_length: float = 20.0,
+    side_shoulder_torso_ratio_max: float = DEFAULT_SIDE_SHOULDER_TORSO_RATIO_MAX,
 ) -> Pose:
     """Reject unreliable hip pairs before geometry uses their midpoint.
 
@@ -96,24 +110,32 @@ def prepare_keypoints_for_geometry(
     falls back to its ipsilateral shoulder-hip measurement.
     """
     keypoints = dict(pose.keypoints)
+    has_per_point_conf = bool(pose.keypoint_confidences)
     confidences = pose.keypoint_confidences or {}
+    default_conf = 0.0 if has_per_point_conf else pose.confidence
     for name in ("left_hip", "right_hip"):
         if keypoints.get(name) is not None and confidences.get(name, pose.confidence) < hip_min_confidence:
             keypoints[name] = None
 
-    left_hip, right_hip = keypoints.get("left_hip"), keypoints.get("right_hip")
     left_shoulder, right_shoulder = keypoints.get("left_shoulder"), keypoints.get("right_shoulder")
     nose = keypoints.get("nose")
-    if left_shoulder is not None and right_shoulder is not None and nose is not None:
-        shoulder_width = ((right_shoulder[0] - left_shoulder[0]) ** 2 + (right_shoulder[1] - left_shoulder[1]) ** 2) ** 0.5
+    side_like = is_side_view_geometry(
+        keypoints,
+        side_shoulder_torso_ratio_max=side_shoulder_torso_ratio_max,
+    )
+    if side_like:
+        profile_like = True
+    elif left_shoulder is not None and right_shoulder is not None and nose is not None:
+        shoulder_width = math.hypot(right_shoulder[0] - left_shoulder[0], right_shoulder[1] - left_shoulder[1])
         if shoulder_width > 1e-3:
             shoulder_mid_x = (left_shoulder[0] + right_shoulder[0]) / 2.0
             nose_offset = abs(nose[0] - shoulder_mid_x) / shoulder_width
-            profile_like = nose_offset >= min(profile_nose_offset, near_profile_nose_offset)
+            nose_threshold = near_profile_nose_offset if near_profile_nose_offset is not None else profile_nose_offset
+            profile_like = nose_offset >= nose_threshold
         else:
             profile_like = True
     else:
-        profile_like = left_shoulder is None or right_shoulder is None
+        profile_like = False
 
     # In a side/near-profile view, keep one high-confidence shoulder-hip pair.
     # This prevents a hallucinated far-side hip/shoulder on a chair or arm from
@@ -125,8 +147,8 @@ def prepare_keypoints_for_geometry(
         }
         valid_sides: dict[str, tuple[float, float]] = {}
         for side, (shoulder, hip) in side_data.items():
-            shoulder_conf = confidences.get(f"{side}_shoulder", 0.0)
-            hip_conf = confidences.get(f"{side}_hip", 0.0)
+            shoulder_conf = confidences.get(f"{side}_shoulder", default_conf)
+            hip_conf = confidences.get(f"{side}_hip", default_conf)
             if shoulder is None or hip is None:
                 continue
             if min(shoulder_conf, hip_conf) < single_side_min_confidence:
@@ -159,6 +181,19 @@ def prepare_keypoints_for_geometry(
             keypoints[f"{other_side}_shoulder"] = None
             keypoints[f"{other_side}_hip"] = None
         else:
+            keypoints["left_hip"] = None
+            keypoints["right_hip"] = None
+
+    else:
+        # In a confirmed front view, a single surviving hip is usually flickering at
+        # the desk edge. Drop it so the frame is handled consistently as hip-occluded
+        # instead of jumping between 1-hip and 2-hip geometry (D-02).
+        has_left_hip = keypoints.get("left_hip") is not None
+        has_right_hip = keypoints.get("right_hip") is not None
+        if (has_left_hip ^ has_right_hip) and detect_body_view_angle(
+            keypoints,
+            side_shoulder_torso_ratio_max=side_shoulder_torso_ratio_max,
+        ) == "front":
             keypoints["left_hip"] = None
             keypoints["right_hip"] = None
 

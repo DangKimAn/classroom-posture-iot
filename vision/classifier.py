@@ -4,8 +4,19 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from math import isfinite
+from statistics import median
 
 VALID_LABELS = ("upright", "slouching", "leaning", "unknown")
+
+
+def _is_valid_angle(angle: object) -> bool:
+    """Return True for non-boolean, finite, non-negative numeric angles."""
+    return (
+        not isinstance(angle, bool)
+        and isinstance(angle, (int, float))
+        and isfinite(angle)
+        and angle >= 0
+    )
 
 
 class PostureClassifier:
@@ -26,24 +37,18 @@ class PostureClassifier:
         self.leaning_min = leaning_min
         self.slouching_min = slouching_min
         self._labels: deque[str] = deque(maxlen=window_size)
+        self._angles: deque[float | None] = deque(maxlen=window_size)
 
     def classify_raw(self, angle: float | None, is_lateral: bool = False) -> str:
         """Classify one angle without temporal smoothing."""
-        if angle is None or not isinstance(angle, (int, float)) or not isfinite(angle) or angle < 0:
+        if not _is_valid_angle(angle):
             return "unknown"
+        assert angle is not None
         if angle <= self.upright_max:
             return "upright"
         if is_lateral:
-            if angle >= self.leaning_min:
-                return "leaning"
-            if angle >= self.slouching_min:
-                return "slouching"
-        else:
-            if angle >= self.slouching_min:
-                return "slouching"
-            if angle >= self.leaning_min:
-                return "leaning"
-        return "unknown"
+            return "leaning" if angle >= self.leaning_min else "unknown"
+        return "slouching" if angle >= self.slouching_min else "unknown"
 
     def classify(self, angle: float | None, is_lateral: bool = False) -> tuple[str, str]:
         """Return ``(smoothed_label, raw_label)`` for one frame."""
@@ -56,4 +61,14 @@ class PostureClassifier:
         counts = Counter(self._labels)
         # max preserves the latest occurrence as a deterministic tie-breaker.
         return max(reversed(self._labels), key=lambda label: counts[label])
+
+    def smooth_angle(self, angle: float | None) -> float | None:
+        """Return the median of valid angles in the window, or None if invalid samples are a strict majority."""
+        normalized = float(angle) if _is_valid_angle(angle) else None
+        self._angles.append(normalized)
+        valid = [value for value in self._angles if value is not None]
+        invalid_count = len(self._angles) - len(valid)
+        if not valid or invalid_count * 2 > len(self._angles):
+            return None
+        return float(median(valid))
 
