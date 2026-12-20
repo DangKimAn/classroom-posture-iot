@@ -3,12 +3,26 @@ const latestBox = document.querySelector('#seat-map');
 const historyBox = document.querySelector('#history');
 const form = document.querySelector('#filters');
 const seatOptions = document.querySelector('#seat-options');
+const pagePrevious = document.querySelector('#page-previous');
+const pageNext = document.querySelector('#page-next');
+const pageCaption = document.querySelector('#page-caption');
+const freshnessStatus = document.querySelector('#freshness-status');
+const PAGE_SIZE = 8;
+const STALE_AFTER_SECONDS = 10; // Giả định UI theo nhịp Vision hiện tại; chưa phải quyết định occupancy.
 const labelText = {upright: 'Thẳng', slouching: 'Cúi', leaning: 'Nghiêng', unknown: 'Chưa xác định'};
 let activeFilters = {};
 let inFlight = false;
 let lastLatestSnapshot = '';
 let lastHistorySnapshot = '';
 let lastSeatOptionsSnapshot = '';
+let historyItems = [];
+let latestItems = [];
+let latestReceivedAt = null;
+let historyReceivedAt = null;
+let lastRenderedFreshness = '';
+let latestLoadError = '';
+let historyLoadError = '';
+let currentPage = 0;
 
 function setText(selector, value) {
   document.querySelector(selector).textContent = value;
@@ -24,9 +38,9 @@ function formatTime(value) {
 
 function updateConnection(online) {
   connection.className = `connection ${online ? 'online' : 'offline'}`;
-  connection.lastElementChild.textContent = online ? 'Backend đang hoạt động' : 'Mất kết nối backend';
+  connection.lastElementChild.textContent = online ? 'API đã phản hồi' : 'Không nhận được phản hồi API';
   setText('#api-metric', online ? 'Online' : 'Offline');
-  setText('#api-caption', online ? 'API phản hồi bình thường' : 'Không nhận được phản hồi từ API');
+  setText('#api-caption', online ? 'Đã nhận phản hồi HTTP' : 'Lỗi mạng hoặc hết thời gian chờ');
 }
 
 async function getJson(path) {
@@ -39,81 +53,125 @@ async function getJson(path) {
       error.status = response.status;
       throw error;
     }
-    return await response.json();
+    try {
+      return await response.json();
+    } catch (error) {
+      error.status = response.status;
+      throw error;
+    }
   } finally {
     clearTimeout(timeout);
   }
 }
 
-function updatePostureCounts(items) {
+function updatePostureCounts(items, nowMs) {
+  const freshItems = items.filter(item => DashboardUtils.eventFreshness(item.ts, nowMs, STALE_AFTER_SECONDS).state === 'fresh');
   const counts = {upright: 0, slouching: 0, leaning: 0, unknown: 0};
-  for (const item of items) if (Object.hasOwn(counts, item.label)) counts[item.label] += 1;
+  for (const item of freshItems) if (Object.hasOwn(counts, item.label)) counts[item.label] += 1;
   for (const [label, count] of Object.entries(counts)) {
     setText(`#count-${label}`, count);
     const meter = document.querySelector(`#count-${label}`).parentElement.querySelector('[role="meter"]');
-    meter.setAttribute('aria-valuemax', Math.max(1, items.length));
+    meter.setAttribute('aria-valuemax', Math.max(1, freshItems.length));
     meter.setAttribute('aria-valuenow', count);
-    document.querySelector(`#bar-${label}`).style.width = items.length ? `${count / items.length * 100}%` : '0%';
+    document.querySelector(`#bar-${label}`).style.width = freshItems.length ? `${count / freshItems.length * 100}%` : '0%';
   }
-  setText('#seat-count', items.length);
+  setText('#seat-count', `${freshItems.length} / ${items.length}`);
 }
 
-function renderSeats(items) {
+function renderSeats(items, nowMs) {
   latestBox.replaceChildren();
   if (!items.length) {
-    latestBox.innerHTML = '<div class="empty-state"><span class="empty-icon">⌁</span><strong>Chưa có sự kiện</strong><p>Vị trí sẽ xuất hiện khi backend nhận được dữ liệu tư thế.</p></div>';
+    const empty = document.createElement('div'); empty.className = 'empty-state';
+    const icon = document.createElement('span'); icon.className = 'empty-icon'; icon.textContent = '⌁';
+    const title = document.createElement('strong'); title.textContent = 'Chưa có sự kiện';
+    const message = document.createElement('p'); message.textContent = 'Dashboard không phân biệt được phòng trống với pipeline dừng.';
+    empty.append(icon, title, message); latestBox.append(empty);
     return;
   }
   for (const event of items) {
+    const freshness = DashboardUtils.eventFreshness(event.ts, nowMs, STALE_AFTER_SECONDS);
     const card = document.createElement('article');
-    card.className = `seat-card posture-${event.label}`;
+    card.className = `seat-card posture-${event.label}${freshness.state === 'fresh' ? '' : ' seat-stale'}`;
     const icon = document.createElement('span'); icon.className = 'seat-icon'; icon.textContent = 'S';
     const details = document.createElement('div'); details.className = 'seat-details';
     const name = document.createElement('strong'); name.textContent = event.seat_id;
     const state = document.createElement('span'); state.className = 'seat-state'; state.textContent = labelText[event.label] || event.label;
     details.append(name, state);
     const angle = document.createElement('span'); angle.className = 'seat-angle';
-    angle.textContent = event.trunk_angle == null ? '—' : `${event.trunk_angle}°`;
+    angle.textContent = DashboardUtils.formatAngle(event.trunk_angle);
     card.append(icon, details, angle);
-    const time = document.createElement('span'); time.className = 'seat-time'; time.textContent = formatTime(event.ts);
-    time.title = `${new Date(event.ts).toISOString()} UTC`;
+    const time = document.createElement('span'); time.className = 'seat-time';
+    const freshnessLabel = freshness.state === 'invalid' ? 'Thời gian sự kiện không hợp lệ' :
+      freshness.state === 'future' ? 'Thời gian sự kiện ở tương lai' :
+        freshness.state === 'stale' ? 'Lần cập nhật cuối' : 'Vị trí có dữ liệu mới';
+    time.textContent = `${freshnessLabel} · ${formatTime(event.ts)}`;
+    const date = new Date(event.ts);
+    if (!Number.isNaN(date.getTime())) time.title = `${date.toISOString()} UTC`;
     card.append(time);
     latestBox.append(card);
   }
 }
 
-function renderEvents(items) {
+function renderEvents() {
   historyBox.replaceChildren();
-  if (!items.length) {
+  const pageCount = Math.max(1, Math.ceil(historyItems.length / PAGE_SIZE));
+  currentPage = Math.min(currentPage, pageCount - 1);
+  const start = currentPage * PAGE_SIZE;
+  const pageItems = historyItems.slice(start, start + PAGE_SIZE);
+  if (!pageItems.length) {
     historyBox.innerHTML = '<div class="empty-inline">Không có sự kiện phù hợp với bộ lọc.</div>';
-    return;
+  } else {
+    for (const event of pageItems) {
+      const row = document.createElement('article');
+      row.className = `event-row posture-${event.label}`;
+      const marker = document.createElement('span'); marker.className = 'event-marker';
+      marker.textContent = event.label === 'upright' ? '✓' : event.label === 'slouching' ? '⌁' : event.label === 'leaning' ? '◒' : '?';
+      const body = document.createElement('div'); body.className = 'event-body';
+      const top = document.createElement('div'); top.className = 'event-topline';
+      const label = document.createElement('strong'); label.textContent = labelText[event.label] || event.label;
+      const seat = document.createElement('span'); seat.className = 'event-seat'; seat.textContent = event.seat_id;
+      const timestamp = document.createElement('time'); timestamp.textContent = formatTime(event.ts);
+      const date = new Date(event.ts);
+      if (!Number.isNaN(date.getTime())) timestamp.title = `${date.toISOString()} UTC`;
+      top.append(label, seat, timestamp);
+      const meta = document.createElement('div'); meta.className = 'event-meta';
+      const angle = event.trunk_angle == null ? 'Chưa có góc thân' : `Góc thân ${event.trunk_angle}°`;
+      meta.textContent = `${angle} · Tin cậy ${Math.round(Number(event.confidence) * 100)}%`;
+      const track = document.createElement('div'); track.className = 'confidence-track';
+      const fill = document.createElement('span');
+      fill.style.width = `${Math.max(0, Math.min(100, Number(event.confidence) * 100))}%`;
+      track.append(fill);
+      body.append(top, meta, track); row.append(marker, body); historyBox.append(row);
+    }
   }
-  for (const event of items.slice(0, 8)) {
-    const row = document.createElement('article');
-    row.className = `event-row posture-${event.label}`;
-    const marker = document.createElement('span'); marker.className = 'event-marker';
-    marker.textContent = event.label === 'upright' ? '↗' : event.label === 'slouching' ? '⌁' : event.label === 'leaning' ? '◒' : '?';
-    const body = document.createElement('div'); body.className = 'event-body';
-    const top = document.createElement('div'); top.className = 'event-topline';
-    const label = document.createElement('strong'); label.textContent = labelText[event.label] || event.label;
-    const seat = document.createElement('span'); seat.className = 'event-seat'; seat.textContent = event.seat_id;
-    const timestamp = document.createElement('time'); timestamp.textContent = formatTime(event.ts);
-    timestamp.title = `${new Date(event.ts).toISOString()} UTC`;
-    top.append(label, seat, timestamp);
-    const meta = document.createElement('div'); meta.className = 'event-meta';
-    const angle = event.trunk_angle == null ? 'Chưa có góc thân' : `Góc thân ${event.trunk_angle}°`;
-    meta.textContent = `${angle} · Tin cậy ${Math.round(Number(event.confidence) * 100)}%`;
-    const track = document.createElement('div'); track.className = 'confidence-track';
-    const fill = document.createElement('span');
-    fill.style.width = `${Math.max(0, Math.min(100, Number(event.confidence) * 100))}%`;
-    track.append(fill);
-    body.append(top, meta, track); row.append(marker, body); historyBox.append(row);
-  }
+  pagePrevious.disabled = currentPage === 0;
+  pageNext.disabled = currentPage >= pageCount - 1;
+  pageCaption.textContent = `Trang ${currentPage + 1} / ${pageCount}`;
 }
 
-function utcParam(value) {
-  if (!value) return '';
-  return new Date(`${value}Z`).toISOString().replace(/\.\d{3}Z$/, 'Z');
+function updateHistoryCaption() {
+  const start = currentPage * PAGE_SIZE;
+  const visibleCount = Math.min(PAGE_SIZE, Math.max(0, historyItems.length - start));
+  setText('#history-caption', `Hiển thị ${visibleCount} / ${historyItems.length} sự kiện gần đây đã tải`);
+}
+
+function updateFreshness(nowMs) {
+  const summary = DashboardUtils.summarizeFreshness(latestItems, nowMs, STALE_AFTER_SECONDS);
+  const status = summary.fresh === 0
+    ? 'Chưa có dữ liệu mới. Dashboard không phân biệt được phòng trống với pipeline dừng.'
+    : `${summary.fresh} / ${summary.total} vị trí có dữ liệu mới; ngưỡng cũ ${STALE_AFTER_SECONDS} giây.`;
+  const apiIssue = latestLoadError ? ` Không tải được dữ liệu vị trí: ${latestLoadError}.` : '';
+  const historyIssue = historyLoadError ? ` Không tải được lịch sử: ${historyLoadError}.` : '';
+  const nextText = `${status}${apiIssue}${historyIssue}`;
+  if (freshnessStatus.textContent !== nextText) freshnessStatus.textContent = nextText;
+  const renderSignature = JSON.stringify(latestItems.map(item => [
+    item, DashboardUtils.eventFreshness(item.ts, nowMs, STALE_AFTER_SECONDS).state,
+  ]));
+  if (renderSignature !== lastRenderedFreshness) {
+    renderSeats(latestItems, nowMs);
+    lastRenderedFreshness = renderSignature;
+  }
+  updatePostureCounts(latestItems, nowMs);
 }
 
 async function refresh() {
@@ -122,68 +180,103 @@ async function refresh() {
   try {
     const query = new URLSearchParams();
     if (activeFilters.seat_id) query.set('seat_id', activeFilters.seat_id);
-    if (activeFilters.from) query.set('from', utcParam(activeFilters.from));
-    if (activeFilters.to) query.set('to', utcParam(activeFilters.to));
+    if (activeFilters.from) query.set('from', DashboardUtils.utcParam(activeFilters.from));
+    if (activeFilters.to) query.set('to', DashboardUtils.utcParam(activeFilters.to));
     query.set('limit', '100');
-    const [latest, history] = await Promise.all([
+    const responses = await Promise.allSettled([
       getJson('/api/events/latest'),
       getJson(`/api/events?${query}`),
     ]);
-    const latestSnapshot = JSON.stringify(latest);
-    if (latestSnapshot !== lastLatestSnapshot) {
-      renderSeats(latest);
-      lastLatestSnapshot = latestSnapshot;
-    }
-    updatePostureCounts(latest);
-    const historySnapshot = JSON.stringify(history);
-    if (historySnapshot !== lastHistorySnapshot) {
-      renderEvents(history);
-      lastHistorySnapshot = historySnapshot;
-    }
-    const seatOptionsSnapshot = JSON.stringify(latest.map(event => event.seat_id).sort());
-    if (seatOptionsSnapshot !== lastSeatOptionsSnapshot) {
-      seatOptions.replaceChildren();
-      for (const seatId of JSON.parse(seatOptionsSnapshot)) {
-        const option = document.createElement('option');
-        option.value = seatId;
-        seatOptions.append(option);
+    const [latestResponse, historyResponse] = responses;
+    const apiResponded = DashboardUtils.hasAvailableEndpoint(responses);
+    updateConnection(apiResponded);
+    const receivedAt = new Date();
+    const previousLatestSnapshot = JSON.stringify(latestItems);
+    const latestResult = DashboardUtils.applyEndpointResponse(
+      {data: latestItems, receivedAt: latestReceivedAt}, latestResponse, receivedAt,
+    );
+    latestItems = latestResult.data;
+    latestReceivedAt = latestResult.receivedAt;
+    latestLoadError = latestResult.error;
+    if (latestResponse.status === 'fulfilled') {
+      const latestSnapshot = JSON.stringify(latestItems);
+      if (latestSnapshot !== lastLatestSnapshot) lastLatestSnapshot = latestSnapshot;
+      if (latestSnapshot !== previousLatestSnapshot) lastRenderedFreshness = '';
+      setText('#seat-snapshot-caption', `Snapshot nhận lúc ${formatTime(latestReceivedAt)}`);
+      const seatIds = [...new Set(latestItems.map(event => event.seat_id))].sort(DashboardUtils.compareSeatIds);
+      const seatOptionsSnapshot = JSON.stringify(seatIds);
+      if (seatOptionsSnapshot !== lastSeatOptionsSnapshot) {
+        seatOptions.replaceChildren();
+        for (const seatId of seatIds) {
+          const option = document.createElement('option'); option.value = seatId; seatOptions.append(option);
+        }
+        lastSeatOptionsSnapshot = seatOptionsSnapshot;
       }
-      lastSeatOptionsSnapshot = seatOptionsSnapshot;
     }
-    setText('#event-count', history.length);
-    setText('#history-caption', `Hiển thị ${Math.min(history.length, 8)} / ${history.length} sự kiện gần đây`);
-    updateConnection(true);
-  } catch (error) {
-    if (error.status >= 400 && error.status < 500) {
-      updateConnection(true);
-      setText('#history-caption', 'Bộ lọc không hợp lệ');
+    const historyResult = DashboardUtils.applyEndpointResponse(
+      {data: historyItems, receivedAt: historyReceivedAt}, historyResponse, receivedAt,
+    );
+    const previousHistoryLoadError = historyLoadError;
+    historyItems = historyResult.data;
+    historyReceivedAt = historyResult.receivedAt;
+    historyLoadError = historyResult.error;
+    if (historyResponse.status === 'fulfilled') {
+      const history = historyItems;
+      const historySnapshot = JSON.stringify(history);
+      if (historySnapshot !== lastHistorySnapshot) {
+        historyItems = history;
+        renderEvents();
+        updateHistoryCaption();
+        lastHistorySnapshot = historySnapshot;
+      } else if (previousHistoryLoadError) {
+        updateHistoryCaption();
+      }
+      setText('#event-count', history.length);
     } else {
-      updateConnection(false);
-      setText('#history-caption', 'Không tải được dữ liệu');
+      const snapshotTime = historyReceivedAt ? formatTime(historyReceivedAt) : 'chưa có snapshot';
+      setText('#history-caption', `${historyLoadError}; đang giữ snapshot lịch sử nhận lúc ${snapshotTime}`);
     }
-    console.error(error);
+    updateFreshness(Date.now());
+  } catch (error) {
+    if (error instanceof RangeError) setText('#history-caption', 'Thời gian bộ lọc không hợp lệ.');
+    else { updateConnection(Boolean(error.status)); console.error(error); }
   } finally {
     inFlight = false;
   }
 }
 
+pagePrevious.addEventListener('click', () => {
+  if (currentPage > 0) { currentPage -= 1; renderEvents(); updateHistoryCaption(); }
+});
+pageNext.addEventListener('click', () => {
+  if ((currentPage + 1) * PAGE_SIZE < historyItems.length) { currentPage += 1; renderEvents(); updateHistoryCaption(); }
+});
+
 form.addEventListener('submit', event => {
   event.preventDefault();
   const data = new FormData(form);
-  activeFilters = {
+  const nextFilters = {
     seat_id: data.get('seat_id').trim(),
     from: data.get('from'),
     to: data.get('to'),
   };
-  if (activeFilters.from && activeFilters.to && utcParam(activeFilters.from) > utcParam(activeFilters.to)) {
-    setText('#history-caption', 'Khoảng thời gian không hợp lệ: “Từ” phải trước “Đến”.');
-    return;
+  try {
+    if (nextFilters.from && nextFilters.to && DashboardUtils.utcParam(nextFilters.from) >= DashboardUtils.utcParam(nextFilters.to)) {
+      setText('#history-caption', 'Khoảng thời gian không hợp lệ: “Từ” phải trước “Đến”.'); return;
+    }
+  } catch {
+    setText('#history-caption', 'Thời gian bộ lọc không hợp lệ.'); return;
   }
+  activeFilters = nextFilters;
+  currentPage = 0;
+  lastHistorySnapshot = '';
   refresh();
 });
 
 form.addEventListener('reset', () => {
   activeFilters = {};
+  currentPage = 0;
+  lastHistorySnapshot = '';
   setTimeout(refresh, 0);
 });
 
@@ -193,29 +286,43 @@ document.addEventListener('visibilitychange', () => {
 
 refresh();
 setInterval(refresh, 2000);
+setInterval(() => updateFreshness(Date.now()), 1000);
 
 // ==========================================
 // Live Camera Stream Integration
 // ==========================================
 const CAMERA_URL_STORAGE_KEY = 'classroom_posture_cam_url';
-const cameraUrlInput = document.querySelector('#camera-url-input');
-const cameraToggleBtn = document.querySelector('#camera-toggle-btn');
-const cameraStreamImg = document.querySelector('#camera-stream-img');
+const cameraForm = document.querySelector('#camera-form');
+const cameraUrlInput = document.querySelector('#camera-url');
+const cameraStartBtn = document.querySelector('#camera-start');
+const cameraStopBtn = document.querySelector('#camera-stop');
+const cameraStreamImg = document.querySelector('#camera-preview');
 const cameraPlaceholder = document.querySelector('#camera-placeholder');
 const cameraStatus = document.querySelector('#camera-status');
 const cameraStatusText = document.querySelector('#camera-status-text');
+const cameraHelp = document.querySelector('#camera-help');
 const cameraFpsBadge = document.querySelector('#camera-fps-badge');
 const fpsVal = document.querySelector('#fps-val');
 
 let isCameraStreaming = false;
 let cameraHealthInterval = null;
 let fpsPollInterval = null;
+let cameraConnectTimer = null;
+let cameraReconnectTimer = null;
 
 function setCameraStatus(state, message) {
   if (cameraStatus && cameraStatusText) {
     cameraStatus.className = `camera-status ${state}`;
     cameraStatusText.textContent = message;
   }
+}
+
+function parseHttpStreamUrl(raw) {
+  const parsed = new URL((raw || '').trim());
+  if (parsed.protocol !== 'http:' || !parsed.hostname || parsed.username || parsed.password) {
+    throw new Error('unsupported URL');
+  }
+  return parsed;
 }
 
 function reconnectCameraStream() {
@@ -237,7 +344,7 @@ async function pollFps() {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 800);
-    const resp = await fetch(statusUrl, { signal: controller.signal });
+    const resp = await fetch(statusUrl, {signal: controller.signal});
     clearTimeout(timeoutId);
 
     if (resp.ok) {
@@ -255,61 +362,15 @@ async function pollFps() {
 function checkCameraFrame() {
   if (!isCameraStreaming || !cameraStreamImg) return;
   if (cameraStreamImg.naturalWidth > 0) {
+    clearTimeout(cameraConnectTimer);
     setCameraStatus('live', 'Đang phát');
+    if (cameraStartBtn) cameraStartBtn.disabled = false;
   }
 }
 
-function startCamera() {
-  if (!cameraUrlInput || !cameraStreamImg) return;
-  const url = (cameraUrlInput.value || '').trim();
-  if (!url) {
-    alert('Vui lòng nhập URL luồng camera (ví dụ: http://192.168.1.100/stream)');
-    cameraUrlInput.focus();
-    return;
-  }
-  try {
-    localStorage.setItem(CAMERA_URL_STORAGE_KEY, url);
-  } catch {
-    // Ignore storage quota/permission errors
-  }
-
-  setCameraStatus('connecting', 'Đang kết nối...');
-  if (cameraToggleBtn) {
-    cameraToggleBtn.textContent = 'Dừng camera';
-    cameraToggleBtn.classList.add('camera-btn-danger');
-  }
-
-  if (cameraPlaceholder) cameraPlaceholder.classList.add('hidden');
-  cameraStreamImg.classList.remove('hidden');
-  if (cameraFpsBadge) {
-    cameraFpsBadge.classList.remove('hidden');
-    if (fpsVal) fpsVal.textContent = '—';
-  }
-
-  // Assign src to initiate MJPEG stream fetch
-  cameraStreamImg.onerror = () => {
-    if (isCameraStreaming) {
-      setCameraStatus('connecting', 'Mất kết nối, đang thử lại...');
-      setTimeout(reconnectCameraStream, 3000);
-    }
-  };
-  if (url.includes('localhost') || url.includes('127.0.0.1')) {
-    cameraStreamImg.crossOrigin = 'anonymous';
-  } else {
-    cameraStreamImg.removeAttribute('crossorigin');
-  }
-  cameraStreamImg.src = url;
-  isCameraStreaming = true;
-
-  if (cameraHealthInterval) clearInterval(cameraHealthInterval);
-  cameraHealthInterval = setInterval(checkCameraFrame, 500);
-
-  if (fpsPollInterval) clearInterval(fpsPollInterval);
-  fpsPollInterval = setInterval(pollFps, 1000);
-  pollFps();
-}
-
-function stopCamera() {
+function stopCamera(message = 'Đã tắt') {
+  clearTimeout(cameraConnectTimer);
+  clearTimeout(cameraReconnectTimer);
   if (cameraHealthInterval) {
     clearInterval(cameraHealthInterval);
     cameraHealthInterval = null;
@@ -322,26 +383,84 @@ function stopCamera() {
     cameraFpsBadge.classList.add('hidden');
     if (fpsVal) fpsVal.textContent = '—';
   }
-  if (!cameraStreamImg) return;
-  cameraStreamImg.src = '';
-  cameraStreamImg.classList.add('hidden');
-  if (cameraPlaceholder) cameraPlaceholder.classList.remove('hidden');
-  setCameraStatus('stopped', 'Đã tắt');
-  if (cameraToggleBtn) {
-    cameraToggleBtn.textContent = 'Kết nối camera';
-    cameraToggleBtn.classList.remove('camera-btn-danger');
-  }
   isCameraStreaming = false;
+  if (cameraStreamImg) {
+    cameraStreamImg.removeAttribute('src');
+    cameraStreamImg.classList.add('hidden');
+  }
+  if (cameraPlaceholder) cameraPlaceholder.classList.remove('hidden');
+  setCameraStatus('stopped', message);
+  if (cameraStartBtn) cameraStartBtn.disabled = false;
+  if (cameraStopBtn) cameraStopBtn.disabled = true;
 }
 
-if (cameraToggleBtn) {
-  cameraToggleBtn.addEventListener('click', () => {
-    if (isCameraStreaming) {
-      stopCamera();
-    } else {
-      startCamera();
+function startCamera() {
+  if (!cameraUrlInput || !cameraStreamImg) return;
+  let streamUrl;
+  try {
+    streamUrl = parseHttpStreamUrl(cameraUrlInput.value);
+  } catch {
+    stopCamera('URL không hợp lệ');
+    if (cameraHelp) {
+      cameraHelp.textContent = 'Nhập URL HTTP hợp lệ, ví dụ http://localhost:8081/video hoặc http://192.168.1.105/stream. Không dùng HTTPS hoặc thông tin đăng nhập trong URL.';
     }
+    cameraUrlInput.setAttribute('aria-invalid', 'true');
+    cameraUrlInput.focus();
+    return;
+  }
+  cameraUrlInput.removeAttribute('aria-invalid');
+  const url = streamUrl.href;
+  try {
+    localStorage.setItem(CAMERA_URL_STORAGE_KEY, url);
+  } catch {
+    // Ignore storage quota/permission errors
+  }
+
+  stopCamera('Đang kết nối…');
+  setCameraStatus('connecting', 'Đang kết nối…');
+  if (cameraHelp) {
+    cameraHelp.textContent = 'Đang thử kết nối. Nếu không có hình, kiểm tra Vision streamer hoặc ESP32-CAM cùng mạng LAN.';
+  }
+  if (cameraStartBtn) cameraStartBtn.disabled = true;
+  if (cameraStopBtn) cameraStopBtn.disabled = false;
+  if (cameraPlaceholder) cameraPlaceholder.classList.add('hidden');
+  cameraStreamImg.classList.remove('hidden');
+  if (cameraFpsBadge) {
+    cameraFpsBadge.classList.remove('hidden');
+    if (fpsVal) fpsVal.textContent = '—';
+  }
+
+  if (streamUrl.hostname === 'localhost' || streamUrl.hostname === '127.0.0.1') {
+    cameraStreamImg.crossOrigin = 'anonymous';
+  } else {
+    cameraStreamImg.removeAttribute('crossorigin');
+  }
+  isCameraStreaming = true;
+  cameraStreamImg.src = url;
+
+  cameraConnectTimer = setTimeout(() => {
+    if (isCameraStreaming && cameraStatus && cameraStatus.classList.contains('connecting')) {
+      stopCamera('Hết thời gian chờ');
+      if (cameraHelp) {
+        cameraHelp.textContent = 'Chưa nhận được hình ảnh. Kiểm tra camera, URL luồng, mạng LAN và thử lại.';
+      }
+    }
+  }, 10000);
+
+  cameraHealthInterval = setInterval(checkCameraFrame, 500);
+  fpsPollInterval = setInterval(pollFps, 1000);
+  pollFps();
+}
+
+if (cameraForm) {
+  cameraForm.addEventListener('submit', event => {
+    event.preventDefault();
+    startCamera();
   });
+}
+
+if (cameraStopBtn) {
+  cameraStopBtn.addEventListener('click', () => stopCamera('Đã ngắt kết nối'));
 }
 
 if (cameraUrlInput) {
@@ -354,16 +473,6 @@ if (cameraUrlInput) {
     cameraUrlInput.value = 'http://localhost:8081/video';
   }
 
-  cameraUrlInput.addEventListener('keydown', event => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      if (!isCameraStreaming) {
-        startCamera();
-      }
-    }
-  });
-
-  // Preset buttons handler
   const presetButtons = document.querySelectorAll('.btn-preset');
   function updatePresetHighlights(currentUrl) {
     presetButtons.forEach(btn => {
@@ -373,6 +482,7 @@ if (cameraUrlInput) {
   updatePresetHighlights(cameraUrlInput.value);
 
   cameraUrlInput.addEventListener('input', () => {
+    cameraUrlInput.removeAttribute('aria-invalid');
     updatePresetHighlights(cameraUrlInput.value.trim());
   });
 
@@ -381,9 +491,6 @@ if (cameraUrlInput) {
       const url = btn.dataset.url;
       cameraUrlInput.value = url;
       updatePresetHighlights(url);
-      if (isCameraStreaming) {
-        stopCamera();
-      }
       startCamera();
     });
   });
@@ -391,16 +498,23 @@ if (cameraUrlInput) {
 
 if (cameraStreamImg) {
   cameraStreamImg.addEventListener('load', () => {
-    if (isCameraStreaming) {
-      setCameraStatus('live', 'Đang phát');
+    if (!isCameraStreaming || !cameraStreamImg.hasAttribute('src')) return;
+    clearTimeout(cameraConnectTimer);
+    setCameraStatus('live', 'Đang phát');
+    if (cameraStartBtn) cameraStartBtn.disabled = false;
+    if (cameraHelp) {
+      cameraHelp.textContent = 'Đang hiển thị luồng video trực tiếp trong trình duyệt (không lưu frame lên backend).';
     }
   });
   cameraStreamImg.addEventListener('error', () => {
-    if (isCameraStreaming) {
-      setCameraStatus('error', 'Lỗi tải luồng');
-    }
+    if (!isCameraStreaming || !cameraStreamImg.hasAttribute('src')) return;
+    setCameraStatus('connecting', 'Mất kết nối, đang thử lại…');
+    clearTimeout(cameraReconnectTimer);
+    cameraReconnectTimer = setTimeout(reconnectCameraStream, 3000);
   });
 }
+
+window.addEventListener('pagehide', () => stopCamera());
 
 // Fullscreen controls
 const cameraFullscreenBtn = document.querySelector('#camera-fullscreen-btn');
@@ -414,10 +528,8 @@ function toggleFullscreen() {
     } else if (cameraViewport.webkitRequestFullscreen) {
       cameraViewport.webkitRequestFullscreen();
     }
-  } else {
-    if (document.exitFullscreen) {
-      document.exitFullscreen();
-    }
+  } else if (document.exitFullscreen) {
+    document.exitFullscreen();
   }
 }
 
@@ -466,7 +578,7 @@ async function captureSnapshotToClipboard() {
 
       try {
         if (navigator.clipboard && navigator.clipboard.write) {
-          const item = new ClipboardItem({ 'image/png': blob });
+          const item = new ClipboardItem({'image/png': blob});
           await navigator.clipboard.write([item]);
 
           if (cameraSnapshotBtn) {
@@ -481,7 +593,6 @@ async function captureSnapshotToClipboard() {
 
           showCameraToast('📋 Đã chép ảnh vào clipboard! (Nhấn Ctrl+V để dán)', true);
         } else {
-          // Fallback download if clipboard API is not available
           const blobUrl = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = blobUrl;
@@ -490,8 +601,7 @@ async function captureSnapshotToClipboard() {
           URL.revokeObjectURL(blobUrl);
           showCameraToast('💾 Trình duyệt không hỗ trợ clipboard, đã tải ảnh về máy!', true);
         }
-      } catch (clipErr) {
-        // Fallback: download image if clipboard write is blocked by permissions
+      } catch {
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = blobUrl;
