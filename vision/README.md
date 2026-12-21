@@ -1,5 +1,9 @@
 # Vision module
 
+Vision uses persistent, process-local YOLO track IDs (`with_reid: False`) when available. Posture events include a temporary session-scoped pseudonymous `occupant_id` (not a student identity, with no face recognition or biometric Re-ID). After the initial seat state, label-only changes must remain stable for `publisher.posture_change_confirmation_seconds` (1.5 seconds by default), while occupant changes (including tracking loss to `null` or simultaneous occupant+label changes) must remain stable for `publisher.occupant_change_confirmation_seconds` (2.0 seconds by default) before logging. Null-ID repeats of the same state are rate-limited to one per 35 seconds. A separate heartbeat is published every 2 seconds with seats observed in the previous 10 seconds; it does not create posture history.
+
+The tracker dependency is pinned to `lapx==0.9.3`, which supplies the `lap` module requested by [Ultralytics 8.3.0](https://raw.githubusercontent.com/ultralytics/ultralytics/v8.3.0/ultralytics/trackers/utils/matching.py). PyPI publishes Windows wheels for CPython 3.11, 3.12, and 3.14 in this release ([lapx 0.9.3 files](https://pypi.org/project/lapx/0.9.3/)); the repository does not define a Python runtime matrix, so installation must still be verified on the chosen deployment version. Vision falls back only when the missing module is `lap`/`lapx`; other tracking/model failures propagate instead of being hidden.
+
 `vision/` reads an MJPEG/HTTP camera stream or a local approved test video,
 estimates anonymous body pose with YOLOv8 Pose, derives a 2D trunk angle, and
 publishes posture events to MQTT. It never persists or publishes frames.
@@ -10,9 +14,13 @@ publishes posture events to MQTT. It never persists or publishes frames.
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r vision/requirements.txt
+# Either configure .env (loaded automatically for Vision/MQTT keys on startup)
+# or export variables explicitly in the current shell:
 $env:CAM_STREAM_URL = "http://camera-host/stream"
 $env:MQTT_HOST = "localhost"
-python vision/main.py --config vision/config.yaml --debug
+$env:MQTT_USERNAME = "posture_app"
+$env:MQTT_PASSWORD = "<your-broker-password>"
+python -m vision.main --config vision/config.yaml --debug
 pytest -q
 ```
 
@@ -39,6 +47,11 @@ phân loại theo luật hình học.
 
 Required environment variables are `CAM_STREAM_URL` (or `VIDEO_FILE`),
 `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`, and `MQTT_TOPIC`.
+Vision also subscribes to `MQTT_CONTROL_TOPIC` (default
+`classroom/posture/control`) using the same broker credentials. Dashboard start
+and stop commands control Vision's configured source, inference, and MQTT
+publishing. Stop closes the stream source but does not power down ESP32-CAM;
+commands sent while Vision is offline are not replayed.
 Credentials are read only from the environment and are never logged.
 
 ## Configuration
@@ -51,7 +64,9 @@ configured region is not published.
 The trunk angle is the angle in degrees between the image vertical and the
 segment from the shoulder midpoint to the hip midpoint. `left/right_shoulder`
 are COCO points 5/6 and `left/right_hip` are points 11/12. Missing or
-low-confidence points produce `unknown`; no identity tracking is used.
+low-confidence points produce `unknown`. Vision uses temporary session-scoped
+motion/box track IDs (`with_reid: False`) for continuity only; it performs no
+face recognition, biometric Re-ID, or student identity mapping.
 
 Before geometry, the pipeline applies a hip quality gate. A hip below
 `posture_geometry.hip_min_confidence` is removed. In profile-like views, detected
@@ -86,10 +101,11 @@ samples form a strict majority of the samples currently in the window).
 ## Contract and assumptions
 
 Events use the existing `classroom/posture/events` contract and contain only
-`event_id`, UTC `ts`, `seat_id`, `label`, `angles.trunk`, `confidence`, and
-`model`. Publisher defaults are QoS 1 and `retain=false`.
+`event_id`, UTC `ts`, `seat_id`, `label`, `angles.trunk`, `confidence`,
+`model`, and optional `occupant_id` (nullable). Publisher defaults are QoS 1
+and `retain=false`.
 
-The repository decisions D-01, D-02, D-03, D-09, and D-10 are still OPEN.
+The repository decisions D-01, D-02, D-03, D-09, and D-10 are still OPEN. D-04 defines the separate 10-second heartbeat freshness check; D-12 defines authenticated dashboard control of this process.
 This module uses their documented defaults: MVP labels, configured seat regions
 using hip/shoulder midpoint, and QoS 1 without retain. It does not settle or
 modify those shared decisions. Hip-less fallback geometry is intentionally not

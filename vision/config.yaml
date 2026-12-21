@@ -1,6 +1,7 @@
 model:
   name: yolov8n-pose.pt
   keypoint_confidence: 0.5
+  person_confidence: 0.65
   imgsz: 320
 classifier:
   upright_max: 15.0
@@ -8,7 +9,7 @@ classifier:
   slouching_min: 25.0
   smoothing_window: 3
 posture_geometry:
-  nominal_trunk_ratio: 1.40
+  nominal_trunk_ratio: 1.20
   nominal_head_ratio: 0.44
   arm_trunk_ratio_min: 1.25
   enable_arm_slouch_detection: true
@@ -26,6 +27,8 @@ posture_geometry:
 publisher:
   interval_seconds: 1.0
   publish_on_change: true
+  posture_change_confirmation_seconds: 1.5
+  occupant_change_confirmation_seconds: 2.0
 display:
   upscale_width: 640
   upscale_height: 480

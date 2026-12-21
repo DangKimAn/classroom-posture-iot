@@ -30,10 +30,20 @@ The backend is split into layers (`config`, `domain`, `infrastructure`, `reposit
 
 - `GET /api/events/latest`: latest stored event for each seat.
 - `GET /api/events?from=<UTC>&to=<UTC>&seat_id=<code>&limit=<n>`: filtered history. Times must be ISO-8601 UTC; use `Z` in query strings, or percent-encode the `+` in `+00:00` as `%2B`. `limit` defaults to 100 and is capped at 500.
+- `GET /api/status/vision`: latest Vision heartbeat and seat IDs observed during the previous 10 seconds of inference, independent of posture history.
+- `POST /api/vision/control`: accepts `{"action":"start"}` or `{"action":"stop"}`. The dashboard server injects a server-only `VISION_CONTROL_TOKEN`; browser requests do not contain it. The API publishes a non-retained QoS 1 command on `MQTT_CONTROL_TOPIC` and returns 202 when the broker accepts publication. This is not an acknowledgement from Vision, and offline commands are not replayed.
+
+Posture events may contain anonymous `occupant_id`. The backend stores occupant or label transitions per seat. Null-ID same-label events are limited to one per 30 seconds. Legacy messages without `occupant_id` remain accepted.
 
 Responses contain JSON arrays with `event_id`, `ts`, `seat_id`, `label`, `trunk_angle`, `confidence`, and `model_version`. PostgreSQL stores timestamps as `TIMESTAMPTZ`; API responses serialize them in UTC.
 
-The API uses `API_DB_CONNECT_TIMEOUT` for database connections made by GET queries. It defaults to 2 seconds and accepts integer values from 1 through 30; invalid values stop API startup with a clear configuration error. This API-only setting does not change the subscriber's 5-second database connection timeout or its bounded ingest retry behavior. Unsupported methods on a known API path return HTTP 405 with JSON `{"error":"Method not allowed"}` and `Allow: GET`. An unknown path remains HTTP 404 with the existing JSON error; the API does not provide write methods.
+The API uses `API_DB_CONNECT_TIMEOUT` for database connections made by GET queries. It defaults to 2 seconds and accepts integer values from 1 through 30; invalid values stop API startup with a clear configuration error. This API-only setting does not change the subscriber's 5-second database connection timeout or its bounded ingest retry behavior. Unsupported methods on a known API path return HTTP 405 with JSON `{"error":"Method not allowed"}` and the route's `Allow` header. Unknown paths return HTTP 404. Vision control is the only write route and requires the internal token.
+
+For the Compose dashboard control route, put the same random token in `.env`
+for the API and dashboard services. Generate one with
+`python -c "import secrets; print(secrets.token_hex(32))"`; do not commit it.
+The API uses `MQTT_CONTROL_TOPIC` (default `classroom/posture/control`) and
+the same MQTT credentials as the subscriber.
 
 ## Validation and privacy
 
@@ -53,4 +63,4 @@ From the repository root, install the Vision requirements, then run `python -m v
 
 ## Limits / assumptions
 
-PostgreSQL + Psycopg 3 is the selected stack for D-07. The dashboard uses polling as the proposed D-06 default. Connection status reflects API reachability only; camera/broker status semantics remain unresolved under D-04. The local Compose broker requires `MQTT_USERNAME` and `MQTT_PASSWORD`, disables anonymous access, and binds its ports to loopback. Keep credentials outside Git; shared environments must follow the approved broker access configuration.
+PostgreSQL + Psycopg 3 is the selected stack for D-07. The dashboard uses polling as the proposed D-06 default. API reachability and Vision heartbeat freshness are separate signals; D-04 heartbeat state describes recent Vision processing and observed seats, not confirmed occupancy. The local Compose broker requires `MQTT_USERNAME` and `MQTT_PASSWORD`, disables anonymous access, and binds its ports to loopback. Keep credentials outside Git; shared environments must follow the approved broker access configuration.

@@ -1,0 +1,17 @@
+# Optional Docker Compose override to point API and subscriber to an external
+# PostgreSQL database (such as Supabase Session Pooler) via DB_URL in .env.
+#
+# Usage (starts broker, api, subscriber, and dashboard without local postgres):
+#   docker compose -f docker-compose.yml -f docker-compose.supabase.yml up -d --build mqtt-broker api subscriber dashboard
+services:
+  api:
+    environment:
+      DB_URL: ${DB_URL:?Set DB_URL in .env when using docker-compose.supabase.yml}
+    depends_on: !reset []
+
+  subscriber:
+    environment:
+      DB_URL: ${DB_URL:?Set DB_URL in .env when using docker-compose.supabase.yml}
+    depends_on: !reset
+      mqtt-broker:
+        condition: service_healthy

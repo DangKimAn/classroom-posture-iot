@@ -87,3 +87,18 @@ def test_mjpeg_streamer_health_and_frame_broadcast(stream_path):
             assert b"--frame" in first_chunk
     finally:
         streamer.close()
+
+
+def test_mjpeg_streamer_clears_stale_raw_and_annotated_frames():
+    streamer = MjpegStreamer(host="127.0.0.1", port=0)
+    try:
+        streamer.start()
+        streamer.server.annotated.set_frame(b"old-annotated-frame")
+        streamer.server.raw.set_frame(b"old-raw-frame")
+
+        streamer.clear_frames()
+
+        assert streamer.server.annotated._latest_jpeg is None
+        assert streamer.server.raw._latest_jpeg is None
+    finally:
+        streamer.close()

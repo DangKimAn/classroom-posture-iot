@@ -9,7 +9,7 @@ import time
 from typing import Callable
 
 from backend.domain.errors import StorageRejectedError, StorageUnavailableError
-from backend.domain.validator import decode_event_message
+from backend.domain.validator import decode_event_message, decode_heartbeat_message
 from backend.repositories import event_repository
 
 
@@ -68,3 +68,20 @@ def ingest(
         if attempt < len(RETRY_DELAYS):
             sleep(RETRY_DELAYS[attempt])
     return result
+
+
+def ingest_heartbeat(raw: bytes) -> ProcessResult:
+    """Validate and persist a Vision liveness heartbeat separately from posture events."""
+    valid, reason, heartbeat = decode_heartbeat_message(raw)
+    if not valid:
+        return ProcessResult(Outcome.INVALID, reason=reason)
+    try:
+        if event_repository.upsert_vision_heartbeat(heartbeat):
+            return ProcessResult(Outcome.STORED)
+        return ProcessResult(Outcome.DUPLICATE)
+    except StorageRejectedError as exc:
+        return ProcessResult(Outcome.PERMANENT, error_type=exc.cause_type)
+    except StorageUnavailableError as exc:
+        return ProcessResult(Outcome.TEMPORARY, error_type=exc.cause_type)
+    except Exception as exc:
+        return ProcessResult(Outcome.TEMPORARY, error_type=type(exc).__name__)

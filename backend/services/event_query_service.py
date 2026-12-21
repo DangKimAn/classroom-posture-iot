@@ -24,3 +24,11 @@ def search_events(query: EventQuery, connect_timeout: int) -> list[dict[str, Any
         query.limit,
         connect_timeout=connect_timeout,
     )
+
+
+def get_vision_status(connect_timeout: int) -> dict[str, Any]:
+    """Return the last processing heartbeat without asserting occupancy by itself."""
+    heartbeat = event_repository.latest_vision_heartbeat(connect_timeout=connect_timeout)
+    if heartbeat is None:
+        return {"source_id": "vision", "ts": None, "active_seat_ids": []}
+    return heartbeat

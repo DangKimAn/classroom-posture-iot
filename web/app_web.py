@@ -25,7 +25,7 @@ HOP_BY_HOP_HEADERS = {
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
-    """Handle static GETs locally and forward `/api/` GETs to the backend."""
+    """Serve static files and proxy the dashboard's read/control API requests."""
 
     server_version = "ClassroomDashboard/1.0"
     sys_version = ""
@@ -43,6 +43,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._proxy_api(request_path.path, request_path.query, send_body=False)
             return
         self._serve_static(request_path.path, send_body=False)
+
+    def do_POST(self) -> None:
+        request_path = urlsplit(self.path)
+        if request_path.path != "/api/vision/control":
+            self.send_error(404, "Not found")
+            return
+        try:
+            content_length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            content_length = -1
+        if not 1 <= content_length <= 1024:
+            self.send_error(413 if content_length > 1024 else 400, "Invalid request size")
+            return
+        body = self.rfile.read(content_length)
+        self._proxy_api(request_path.path, request_path.query, body=body)
 
     def _serve_static(self, request_path: str, *, send_body: bool = True) -> None:
         """Serve a file only when its resolved path stays inside WEB_ROOT."""
@@ -90,6 +105,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         query: str,
         *,
         send_body: bool = True,
+        body: bytes | None = None,
     ) -> None:
         """Forward a GET/HEAD request and preserve the backend response."""
         backend_url = os.environ.get("BACKEND_URL", "http://api:8000").rstrip("/")
@@ -101,7 +117,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         target = f"{backend_url}{request_path}"
         if query:
             target = f"{target}?{query}"
-        request = Request(target, method=self.command)
+        headers = {}
+        if body is not None:
+            control_token = os.environ.get("VISION_CONTROL_TOKEN", "")
+            if len(control_token) < 32 or control_token.startswith("replace_"):
+                self.send_error(503, "Vision control is not configured")
+                return
+            headers["Content-Type"] = self.headers.get("Content-Type", "application/json")
+            headers["X-Vision-Control-Token"] = control_token
+        request = Request(target, data=body, headers=headers, method=self.command)
         try:
             upstream = urlopen(request, timeout=10)
         except HTTPError as error:
@@ -131,8 +155,28 @@ class DashboardHandler(BaseHTTPRequestHandler):
         )
 
 
+def load_vision_control_token() -> None:
+    """Load only the server-side control token from the optional project .env."""
+    if os.environ.get("VISION_CONTROL_TOKEN"):
+        return
+    env_file = WEB_ROOT.parent / ".env"
+    try:
+        lines = env_file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if name.strip() == "VISION_CONTROL_TOKEN":
+            os.environ["VISION_CONTROL_TOKEN"] = value.strip().strip("\"'")
+            return
+
+
 def main() -> None:
     """Start the dashboard HTTP server."""
+    load_vision_control_token()
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("WEB_PORT", os.environ.get("PORT", "8080")))
     server = ThreadingHTTPServer((host, port), DashboardHandler)

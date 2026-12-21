@@ -99,17 +99,6 @@
           </div>
         </article>
 
-        <article class="panel overview-panel">
-          <div class="panel-heading">
-            <div><h2>Trạng thái theo vị trí</h2><p>Cập nhật mới nhất cho từng mã ghế</p></div>
-            <span class="panel-icon" aria-hidden="true">▦</span>
-          </div>
-          <p id="freshness-status" class="freshness-status" role="status" aria-live="polite">Đang chờ dữ liệu vị trí.</p>
-          <div id="seat-map" class="seat-map">
-            <div class="empty-state"><span class="empty-icon">⌁</span><strong>Đang chờ dữ liệu</strong><p>Khi backend nhận sự kiện, trạng thái từng vị trí sẽ xuất hiện tại đây.</p></div>
-          </div>
-          <div class="privacy-note"><span class="privacy-icon">◇</span><div><strong>Xử lý tôn trọng quyền riêng tư</strong><p>Dashboard chỉ nhận mã vị trí và kết quả tư thế; không lưu ảnh/video xuống đĩa hay gửi frame lên backend.</p></div></div>
-        </article>
       </div>
 
       <article class="panel events-panel">
@@ -118,13 +107,25 @@
           <span class="panel-icon clock-icon" aria-hidden="true">◷</span>
         </div>
         <form id="filters" class="filters">
-          <label class="seat-filter">Mã vị trí<input name="seat_id" list="seat-options" maxlength="32" placeholder="Tất cả vị trí"><datalist id="seat-options"></datalist></label>
+          <div class="primary-filters">
+            <label class="seat-filter">Mã vị trí<input name="seat_id" list="seat-options" maxlength="32" placeholder="Tất cả vị trí"><datalist id="seat-options"></datalist></label>
+            <label class="posture-filter">Tư thế
+              <select name="label" aria-label="Lọc theo tư thế">
+                <option value="">Tất cả tư thế</option>
+                <option value="upright">Thẳng</option>
+                <option value="slouching">Cúi</option>
+                <option value="leaning">Nghiêng</option>
+                <option value="unknown">Chưa xác định</option>
+              </select>
+            </label>
+          </div>
           <div class="date-filters">
             <label>Từ (giờ Việt Nam, GMT+7)<input name="from" type="datetime-local"></label>
             <label>Đến (giờ Việt Nam, GMT+7)<input name="to" type="datetime-local"></label>
           </div>
           <div class="filter-actions"><button type="submit">Áp dụng lọc</button><button type="reset" class="reset-button" aria-label="Xóa bộ lọc">Xóa</button></div>
         </form>
+        <p class="history-limit-note">Bộ lọc tư thế áp dụng trên tối đa 100 sự kiện gần nhất đã tải, không phải toàn bộ lịch sử.</p>
         <div id="history" class="event-list"><p class="empty-inline">Đang tải sự kiện…</p></div>
         <nav class="pagination" aria-label="Phân trang lịch sử sự kiện">
           <button id="page-previous" type="button" aria-label="Trang trước" disabled>← Trước</button>
@@ -132,6 +133,18 @@
           <button id="page-next" type="button" aria-label="Trang sau" disabled>Sau →</button>
         </nav>
         <div class="panel-footer"><span id="history-caption">Đang tải dữ liệu</span><span class="refresh-indicator"><i></i> Làm mới mỗi 2 giây</span></div>
+      </article>
+
+      <article class="panel overview-panel">
+        <div class="panel-heading">
+          <div><h2>Trạng thái theo vị trí</h2><p>Cập nhật mới nhất cho từng mã ghế</p></div>
+          <span class="panel-icon" aria-hidden="true">▦</span>
+        </div>
+        <p id="freshness-status" class="freshness-status" role="status" aria-live="polite">Đang chờ dữ liệu vị trí.</p>
+        <div id="seat-map" class="seat-map">
+          <div class="empty-state"><span class="empty-icon">⌁</span><strong>Đang chờ dữ liệu</strong><p>Khi backend nhận sự kiện, trạng thái từng vị trí sẽ xuất hiện tại đây.</p></div>
+        </div>
+        <div class="privacy-note"><span class="privacy-icon">◇</span><div><strong>Xử lý tôn trọng quyền riêng tư</strong><p>Dashboard chỉ nhận mã vị trí và kết quả tư thế; không lưu ảnh/video xuống đĩa hay gửi frame lên backend.</p></div></div>
       </article>
     </section>
     <footer class="page-footer"><span>HỆ THỐNG PHÁT HIỆN TƯ THẾ NGỒI · ĐỒ ÁN IoT</span><span>Thời gian hiển thị GMT+7</span></footer>

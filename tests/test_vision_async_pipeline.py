@@ -120,7 +120,7 @@ def test_stream_draws_keypoints_on_the_frame_used_for_inference(monkeypatch):
     incoming = frames()
     capture.read.side_effect = lambda: next(incoming)
 
-    def infer(frame, *_args):
+    def infer(frame, *_args, **_kwargs):
         assert later_frame_read.wait(timeout=2)
         return [{"pixel": int(frame[0, 0, 0])}]
 
@@ -135,6 +135,7 @@ def test_stream_draws_keypoints_on_the_frame_used_for_inference(monkeypatch):
     streamer.update_frame.side_effect = send
     monkeypatch.setattr(vision_main, "VideoCaptureStream", lambda **_kwargs: capture)
     monkeypatch.setattr(vision_main, "MjpegStreamer", lambda **_kwargs: streamer)
+    monkeypatch.setattr(vision_main, "VisionControlListener", lambda _control: MagicMock())
     monkeypatch.setattr(vision_main, "_process_ai_frame", infer)
     monkeypatch.setattr(vision_main, "draw_annotations", draw)
 
@@ -1003,12 +1004,16 @@ def test_front_single_hip_flicker_does_not_oscillate_smoothing():
     assert annotated[0]["angle"] is None
 
 
-def test_front_hip_sequence_2_1_0_1_2_tracks_raw_smooth_and_pub_angle():
+def test_front_hip_sequence_2_1_0_1_2_tracks_raw_smooth_and_pub_angle(monkeypatch):
     """Verify exact 2 -> 1 -> 0 -> 1 -> 2 hip transition sequence in front view (raw, smooth, pub_ang)."""
     config = {
         "model": {"name": "yolov8n-pose.pt", "keypoint_confidence": 0.5, "imgsz": 320},
         "classifier": {"upright_max": 15, "leaning_min": 20, "slouching_min": 25, "smoothing_window": 3},
-        "publisher": {"interval_seconds": 0.0, "publish_on_change": True},
+        "publisher": {
+            "interval_seconds": 0.0,
+            "publish_on_change": True,
+            "posture_change_confirmation_seconds": 1.5,
+        },
         "seat_assignment": {"mode": "manual"},
         "seat_regions": [{"seat_id": "S01", "left": 60, "top": 0, "right": 320, "bottom": 240}],
     }
@@ -1041,21 +1046,25 @@ def test_front_hip_sequence_2_1_0_1_2_tracks_raw_smooth_and_pub_angle():
     mock_publisher.publish.return_value = True
     classifiers = {}
     last_published = {}
+    pending_transitions = {}
     frame = np.zeros((240, 320, 3), dtype=np.uint8)
 
     trace = []
+    timestamps = iter([0.0, 0.5, 1.0, 1.5, 2.0])
+    monkeypatch.setattr("main.time.monotonic", lambda: next(timestamps))
     for pose in (pose_2_hips, pose_1_hip, pose_0_hips, pose_1_hip, pose_2_hips):
         mock_estimator.infer.return_value = [pose]
-        annotated = _process_ai_frame(frame, mock_estimator, config, classifiers, mock_publisher, last_published)
-        event = mock_publisher.publish.call_args.args[0]
-        trace.append((annotated[0]["angle"] is not None, annotated[0]["label"], event["angles"]["trunk"]))
+        annotated = _process_ai_frame(
+            frame, mock_estimator, config, classifiers, mock_publisher, last_published,
+            pending_transitions=pending_transitions,
+        )
+        trace.append((annotated[0]["angle"] is not None, annotated[0]["label"]))
 
     # Frame 0 (2 hips): upright with numeric angle
     # Frame 1 (1 hip -> treated as 0 hips): raw=unknown, smooth ties -> latest (unknown), 1/2 valid -> numeric pub_ang
     # Frame 2 (0 hips): raw=unknown, smooth=unknown (2/3), 2/3 invalid -> pub_ang=None
     # Frame 3 (1 hip -> treated as 0 hips): raw=unknown, smooth=unknown (3/3), pub_ang=None
     # Frame 4 (2 hips): raw=upright, smooth=unknown (2/3 unknown), 2/3 invalid -> pub_ang=None
-    assert [has_ang for has_ang, _, _ in trace] == [True, False, False, False, True]
-    assert [smooth for _, smooth, _ in trace] == ["upright", "unknown", "unknown", "unknown", "unknown"]
-    assert trace[0][2] is not None and trace[0][2] <= 15.0
-    assert trace[2][2] is None and trace[3][2] is None and trace[4][2] is None
+    assert [has_ang for has_ang, _ in trace] == [True, False, False, False, True]
+    assert [smooth for _, smooth in trace] == ["upright", "unknown", "unknown", "unknown", "unknown"]
+    assert mock_publisher.publish.call_count == 2

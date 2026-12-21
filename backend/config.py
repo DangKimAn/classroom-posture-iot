@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 
 DEFAULT_MQTT_TOPIC = "classroom/posture/events"
+DEFAULT_MQTT_HEARTBEAT_TOPIC = "classroom/posture/heartbeat"
+DEFAULT_MQTT_CONTROL_TOPIC = "classroom/posture/control"
 DEFAULT_API_DB_CONNECT_TIMEOUT = 2
 MAX_API_DB_CONNECT_TIMEOUT = 30
 MIN_RETENTION_DAYS = 1
@@ -50,6 +52,8 @@ class MqttSettings:
     topic: str
     username: str
     password: str = field(repr=False)
+    heartbeat_topic: str = DEFAULT_MQTT_HEARTBEAT_TOPIC
+    control_topic: str = DEFAULT_MQTT_CONTROL_TOPIC
 
 
 @dataclass(frozen=True)
@@ -82,12 +86,19 @@ def database_settings() -> DatabaseSettings:
 
 
 def mqtt_settings() -> MqttSettings:
+    topic = os.getenv("MQTT_TOPIC", DEFAULT_MQTT_TOPIC)
+    heartbeat_topic = os.getenv("MQTT_HEARTBEAT_TOPIC", DEFAULT_MQTT_HEARTBEAT_TOPIC)
+    control_topic = os.getenv("MQTT_CONTROL_TOPIC", DEFAULT_MQTT_CONTROL_TOPIC)
+    if len({topic, heartbeat_topic, control_topic}) != 3:
+        raise ValueError("MQTT_TOPIC, MQTT_HEARTBEAT_TOPIC, and MQTT_CONTROL_TOPIC must differ")
     return MqttSettings(
         host=os.getenv("MQTT_HOST", "localhost"),
         port=int(os.getenv("MQTT_PORT", "1883")),
-        topic=os.getenv("MQTT_TOPIC", DEFAULT_MQTT_TOPIC),
+        topic=topic,
         username=os.getenv("MQTT_USERNAME", ""),
         password=os.getenv("MQTT_PASSWORD", ""),
+        heartbeat_topic=heartbeat_topic,
+        control_topic=control_topic,
     )
 
 

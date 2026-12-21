@@ -8,9 +8,10 @@ from typing import Any
 import psycopg
 
 from backend.domain.errors import StorageRejectedError, StorageUnavailableError
+from backend.domain.posture_state import should_store_transition
 from backend.infrastructure import database
 
-_COLUMNS = "event_id, ts, seat_id, label, trunk_angle, confidence, model_version"
+_COLUMNS = "event_id, ts, seat_id, label, trunk_angle, confidence, model_version, occupant_id"
 
 
 @contextmanager
@@ -35,16 +36,52 @@ def insert_event(event: dict[str, Any], db_url: str | None = None) -> bool:
     StorageUnavailableError for failures that may succeed on retry.
     """
     with _connection(db_url) as conn:
+        # Serialize state transitions for one seat so concurrent MQTT deliveries
+        # cannot both observe the same previous state and insert duplicates.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (event["seat_id"],))
+        previous = conn.execute(
+            """SELECT occupant_id, label, ts FROM posture_events
+               WHERE seat_id = %s ORDER BY ts DESC, id DESC LIMIT 1""",
+            (event["seat_id"],),
+        ).fetchone()
+        if not should_store_transition(previous, event):
+            return False
         row = conn.execute(
             """INSERT INTO posture_events
-               (event_id, ts, seat_id, label, trunk_angle, confidence, model_version)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)
+               (event_id, ts, seat_id, label, trunk_angle, confidence, model_version, occupant_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (event_id) DO NOTHING
                RETURNING event_id""",
             (event["event_id"], event["ts"], event["seat_id"], event["label"],
-             event["angles"].get("trunk"), event["confidence"], event["model"]),
+             event["angles"].get("trunk"), event["confidence"], event["model"], event.get("occupant_id")),
         ).fetchone()
         return row is not None
+
+
+def upsert_vision_heartbeat(heartbeat: dict[str, Any], db_url: str | None = None) -> bool:
+    """Store the latest frame-processing heartbeat and its currently observed seats."""
+    with _connection(db_url) as conn:
+        row = conn.execute(
+            """INSERT INTO vision_heartbeats (source_id, ts, active_seat_ids)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (source_id) DO UPDATE
+               SET ts = EXCLUDED.ts, active_seat_ids = EXCLUDED.active_seat_ids
+               WHERE EXCLUDED.ts >= vision_heartbeats.ts
+               RETURNING source_id""",
+            (heartbeat["source_id"], heartbeat["ts"], heartbeat["active_seat_ids"]),
+        ).fetchone()
+        return row is not None
+
+
+def latest_vision_heartbeat(
+    db_url: str | None = None,
+    *,
+    connect_timeout: int = database.DEFAULT_DB_CONNECT_TIMEOUT,
+) -> dict[str, Any] | None:
+    with _connection(db_url, connect_timeout) as conn:
+        return conn.execute(
+            "SELECT source_id, ts, active_seat_ids FROM vision_heartbeats WHERE source_id = 'vision'"
+        ).fetchone()
 
 
 def latest_events(

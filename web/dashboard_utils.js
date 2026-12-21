@@ -3,6 +3,8 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.DashboardUtils = api;
 }(globalThis, () => {
+  const VALID_POSTURE_LABELS = new Set(['upright', 'slouching', 'leaning', 'unknown']);
+
   function eventFreshness(timestamp, nowMs, staleAfterSeconds = 10) {
     const parsed = Date.parse(timestamp);
     if (!Number.isFinite(parsed)) return {state: 'invalid', ageSeconds: null};
@@ -20,6 +22,12 @@
       future: states.filter(state => state === 'future').length,
       invalid: states.filter(state => state === 'invalid').length,
     };
+  }
+
+  function heartbeatFreshness(timestamp, nowMs, activeSeatIds, seatId, staleAfterSeconds = 10) {
+    const source = eventFreshness(timestamp, nowMs, staleAfterSeconds);
+    const seatObserved = Array.isArray(activeSeatIds) && activeSeatIds.includes(seatId);
+    return {sourceState: source.state, seatObserved, fresh: source.state === 'fresh' && seatObserved};
   }
 
   function utcParam(value, timeZone = 'Asia/Ho_Chi_Minh') {
@@ -57,6 +65,14 @@
     return String(left).localeCompare(String(right), 'en', {numeric: true, sensitivity: 'base'});
   }
 
+  function filterEventsByLabel(items, label) {
+    if (!Array.isArray(items)) return [];
+    const validItems = items.filter(item => item && VALID_POSTURE_LABELS.has(item.label));
+    if (!label) return validItems;
+    if (!VALID_POSTURE_LABELS.has(label)) return [];
+    return validItems.filter(item => item.label === label);
+  }
+
   function formatAngle(value) {
     if (value == null || !Number.isFinite(Number(value))) return 'Chưa có góc thân';
     return `${Number(value).toFixed(1)}°`;
@@ -84,7 +100,7 @@
   }
 
   return {
-    eventFreshness, summarizeFreshness, utcParam, compareSeatIds, formatAngle,
+    eventFreshness, summarizeFreshness, heartbeatFreshness, utcParam, compareSeatIds, filterEventsByLabel, formatAngle,
     applyEndpointResponse, hasHttpResponse, hasAvailableEndpoint,
   };
 }));

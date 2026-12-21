@@ -69,7 +69,7 @@ graph LR
 
 ### 2.4. Tầng Dữ Liệu & Backend (Backend & Data Layer)
 - **Ngôn ngữ & HTTP server**: **Python 3.10+ và `http.server.ThreadingHTTPServer`**.
-  - API hiện đăng ký `GET /api/events/latest` và `GET /api/events`; không có `/api/health`.
+  - API đăng ký `GET /api/events/latest`, `GET /api/events` và `GET /api/status/vision` để đọc heartbeat xử lý Vision.
 - **Cơ sở dữ liệu**: **PostgreSQL với Psycopg 3** (D-07 đã chốt).
   - Bảng `posture_events` được tạo qua migrations. Repository chèn bằng `INSERT ... ON CONFLICT (event_id) DO NOTHING RETURNING event_id` để loại event trùng.
 

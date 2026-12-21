@@ -153,6 +153,13 @@ class _FrameChannel:
                 return None, last_sent_id
             return self._latest_jpeg, self._frame_id
 
+    def clear(self) -> None:
+        """Drop the buffered image and wake readers so stale frames are not reused."""
+        with self.condition:
+            self._latest_jpeg = None
+            self._frame_id += 1
+            self.condition.notify_all()
+
 
 class _StreamServer(ThreadingHTTPServer):
     """Serve annotated and local raw views on the same HTTP server."""
@@ -199,6 +206,14 @@ class MjpegStreamer:
         )
         if success:
             channel.set_frame(buffer.tobytes())
+
+    def clear_frames(self) -> None:
+        """Discard buffered raw and annotated frames across a run-state change."""
+        if self.server is None:
+            return
+        self.server.annotated.clear()
+        if self.server.raw is not None:
+            self.server.raw.clear()
 
     def close(self) -> None:
         """Stop server and release socket."""

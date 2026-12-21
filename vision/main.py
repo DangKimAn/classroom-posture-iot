@@ -6,6 +6,7 @@ import argparse
 import concurrent.futures
 import logging
 from math import isfinite
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -20,6 +21,7 @@ try:  # Package execution: python -m vision.main
     from .annotator import draw_annotations
     from .capture import VideoCaptureStream
     from .classifier import PostureClassifier
+    from .control import VisionControlListener, VisionRunControl
     from .mqtt_publisher import MqttPublisher, build_event
     from .pose_estimator import Pose, PoseEstimator, prepare_keypoints_for_geometry
     from .seat_assignment import assign_seat, assign_seats_dynamically, reference_point
@@ -33,6 +35,7 @@ except ImportError:  # Direct script execution: python vision/main.py
     from annotator import draw_annotations
     from capture import VideoCaptureStream
     from classifier import PostureClassifier
+    from control import VisionControlListener, VisionRunControl
     from mqtt_publisher import MqttPublisher, build_event
     from pose_estimator import Pose, PoseEstimator, prepare_keypoints_for_geometry
     from seat_assignment import assign_seat, assign_seats_dynamically, reference_point
@@ -60,13 +63,19 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
         thresholds = (float(classifier["upright_max"]), float(classifier["leaning_min"]), float(classifier["slouching_min"]))
         window_size = int(classifier["smoothing_window"])
         interval = float(publisher["interval_seconds"])
+        transition_confirmation = float(publisher.get("posture_change_confirmation_seconds", 1.5))
+        occupant_confirmation = float(
+            publisher.get("occupant_change_confirmation_seconds", transition_confirmation)
+        )
         keypoint_confidence = float(model["keypoint_confidence"])
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError("Invalid vision config: missing or invalid required value") from error
     if not 0 <= thresholds[0] <= thresholds[1] < thresholds[2]:
         raise ValueError("Invalid vision config: thresholds must be ordered and distinct")
-    if window_size < 1 or interval <= 0 or not 0 <= keypoint_confidence <= 1:
-        raise ValueError("Invalid vision config: window, interval, or keypoint confidence")
+    if (window_size < 1 or interval <= 0 or not isfinite(transition_confirmation)
+            or transition_confirmation <= 0 or not isfinite(occupant_confirmation)
+            or occupant_confirmation <= 0 or not 0 <= keypoint_confidence <= 1):
+        raise ValueError("Invalid vision config: window, interval, transition confirmation, or keypoint confidence")
     imgsz = int(model.get("imgsz", 320))
     if imgsz < 32:
         raise ValueError("Invalid vision config: imgsz must be at least 32")
@@ -103,23 +112,68 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
+def _required_transition_confirmation(
+    previous_state: tuple[str | None, str],
+    observed_state: tuple[str | None, str],
+    *,
+    label_confirmation: float,
+    occupant_confirmation: float,
+) -> float:
+    """Return required dwell time based on whether label, occupant, or both changed.
+
+    Rules:
+    - label-only change: ``label_confirmation``
+    - occupant-only change (including tracking loss to ``None``): ``occupant_confirmation``
+    - both occupant and label changed: ``max(label_confirmation, occupant_confirmation)``
+    """
+    prev_occupant, prev_label = previous_state
+    obs_occupant, obs_label = observed_state
+    occupant_changed = obs_occupant != prev_occupant
+    label_changed = obs_label != prev_label
+    if occupant_changed and label_changed:
+        return max(label_confirmation, occupant_confirmation)
+    if occupant_changed:
+        return occupant_confirmation
+    return label_confirmation
+
+
 def _process_ai_frame(
     frame: Any,
     estimator: PoseEstimator,
     config: dict[str, Any],
     classifiers: dict[str, PostureClassifier],
     publisher: MqttPublisher,
-    last_published: dict[str, tuple[str, float]],
+    last_published: dict[str, tuple[str | None, str, float]],
     learned_classifier: Callable[[Pose], str] | None = None,
     classifier_name: str | None = None,
+    pending_transitions: dict[str, tuple[str | None, str, float]] | None = None,
+    run_control: VisionRunControl | None = None,
+    run_generation: int | None = None,
+    cadence_state: dict[str, float | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Infer body poses and publish posture events asynchronously."""
     model_config = config["model"]
     classifier_config = config["classifier"]
     publisher_config = config["publisher"]
+    pending_transitions = pending_transitions if pending_transitions is not None else {}
+    label_confirmation = float(publisher_config.get("posture_change_confirmation_seconds", 1.5))
+    if "occupant_change_confirmation_seconds" in publisher_config:
+        occupant_confirmation = float(publisher_config["occupant_change_confirmation_seconds"])
+    elif "posture_change_confirmation_seconds" in publisher_config:
+        occupant_confirmation = label_confirmation
+    else:
+        occupant_confirmation = 2.0
     seat_cfg = config.get("seat_assignment", {})
     seat_mode = seat_cfg.get("mode", "auto")
     seat_regions = config.get("seat_regions", [])
+
+    infer_dt_ms: float | None = None
+    if cadence_state is not None:
+        infer_started_at = time.monotonic()
+        prev_started_at = cadence_state.get("last_infer_started_at")
+        if prev_started_at is not None:
+            infer_dt_ms = (infer_started_at - prev_started_at) * 1000.0
+        cadence_state["last_infer_started_at"] = infer_started_at
 
     try:
         poses = estimator.infer(frame)
@@ -152,6 +206,10 @@ def _process_ai_frame(
         for raw, prepared in zip(raw_poses, poses)
     }
     assigned_poses = assign_seats_dynamically(poses, mode=seat_mode, regions=seat_regions)
+    active_seat_ids = sorted({seat_id for _pose, seat_id in assigned_poses if seat_id is not None})
+    for pending_seat_id in set(pending_transitions) - set(active_seat_ids):
+        pending_transitions.pop(pending_seat_id, None)
+    heartbeat_interval = float(publisher_config.get("heartbeat_interval_seconds", 2.0))
 
     geom_config = geometry_config
     nom_trunk = float(geom_config.get("nominal_trunk_ratio", 1.40))
@@ -162,6 +220,23 @@ def _process_ai_frame(
 
     annotated_poses: list[dict[str, Any]] = []
     debug_enabled = LOGGER.isEnabledFor(logging.DEBUG)
+    if debug_enabled:
+        null_tracks = 0
+        track_summaries: list[str] = []
+        for pose, seat_id in assigned_poses:
+            occ = publisher.occupant_id(pose.tracking_id) if hasattr(publisher, "occupant_id") else None
+            if not isinstance(occ, str):
+                occ = None
+            if occ is None:
+                null_tracks += 1
+            track_summaries.append(f"{seat_id or '--'}:{occ or 'null'}({pose.confidence:.2f})")
+        LOGGER.debug(
+            "Inference cadence dt_ms=%s poses=%d null_tracks=%d tracks=[%s]",
+            f"{infer_dt_ms:.1f}" if infer_dt_ms is not None else "--",
+            len(assigned_poses),
+            null_tracks,
+            ", ".join(track_summaries),
+        )
     for pose, seat_id in assigned_poses:
         signals = posture_signal_components(
             pose.keypoints,
@@ -213,18 +288,62 @@ def _process_ai_frame(
             "angle": angle,
             "published_angle": published_angle,
             "signals": signals,
+            "bbox": pose.bbox,
         })
 
         mqtt_decision = "skip_unassigned"
         if seat_id is not None:
             previous = last_published.get(seat_id)
             now = time.monotonic()
-            changed = previous is None or previous[0] != label
-            due = previous is None or now - previous[1] >= publisher_config["interval_seconds"]
-            if due or (publisher_config["publish_on_change"] and changed):
-                event = build_event(seat_id, label, published_angle, pose.confidence, classifier_name or model_config["name"])
-                if publisher.publish(event):
-                    last_published[seat_id] = (label, now)
+            tracker = pose.tracking_id
+            occupant_id = publisher.occupant_id(tracker) if hasattr(publisher, "occupant_id") else None
+            if not isinstance(occupant_id, str):
+                occupant_id = None
+            observed_state = (occupant_id, label)
+            if previous is None:
+                pending_transitions.pop(seat_id, None)
+                changed = True
+            elif previous[:2] == observed_state:
+                pending_transitions.pop(seat_id, None)
+                changed = False
+            else:
+                required_confirmation = _required_transition_confirmation(
+                    previous[:2],
+                    observed_state,
+                    label_confirmation=label_confirmation,
+                    occupant_confirmation=occupant_confirmation,
+                )
+                candidate = pending_transitions.get(seat_id)
+                if candidate is None or candidate[:2] != observed_state:
+                    pending_transitions[seat_id] = (occupant_id, label, now)
+                    changed = False
+                elif now - candidate[2] < required_confirmation:
+                    changed = False
+                else:
+                    pending_transitions.pop(seat_id, None)
+                    changed = True
+            null_id_due = (
+                occupant_id is None
+                and previous is not None
+                and not changed
+                and previous[:2] == observed_state
+                and now - previous[2] >= 35.0
+            )
+            if changed or null_id_due:
+                event = build_event(
+                    seat_id, label, published_angle, pose.confidence,
+                    classifier_name or model_config["name"], occupant_id,
+                )
+                allowed, published = (
+                    run_control.while_running(
+                        lambda: publisher.publish(event), expected_generation=run_generation,
+                    )
+                    if run_control is not None else (True, publisher.publish(event))
+                )
+                if not allowed:
+                    mqtt_decision = "skip_stopped"
+                elif published:
+                    last_published[seat_id] = (occupant_id, label, now)
                     mqtt_decision = "PUB"
                 else:
                     mqtt_decision = "pub_fail"
@@ -293,6 +412,14 @@ def _process_ai_frame(
                 mqtt_decision,
             )
 
+    if hasattr(publisher, "publish_heartbeat"):
+        if run_control is None:
+            publisher.publish_heartbeat(active_seat_ids, heartbeat_interval)
+        else:
+            run_control.while_running(
+                lambda: publisher.publish_heartbeat(active_seat_ids, heartbeat_interval),
+                expected_generation=run_generation,
+            )
     return annotated_poses
 
 
@@ -316,15 +443,20 @@ def run(
             "classifier_name": classifier_checkpoint.name,
         }
         LOGGER.info("Loaded three-class posture classifier: %s", classifier_checkpoint.name)
-    capture = VideoCaptureStream(source=source)
+    capture: VideoCaptureStream | None = None
     estimator = PoseEstimator(
         model_name=model_config["name"],
         keypoint_confidence=model_config["keypoint_confidence"],
         imgsz=int(model_config.get("imgsz", 320)),
+        person_confidence=float(model_config.get("person_confidence", 0.65)),
     )
     publisher = MqttPublisher()
-    last_published: dict[str, tuple[str, float]] = {}
+    run_control = VisionRunControl()
+    control_listener = VisionControlListener(run_control)
+    last_published: dict[str, tuple[str | None, str, float]] = {}
+    pending_transitions: dict[str, tuple[str | None, str, float]] = {}
     classifiers: dict[str, PostureClassifier] = {}
+    cadence_state: dict[str, float | None] = {"last_infer_started_at": None}
 
     streamer: MjpegStreamer | None = None
     if stream or debug:
@@ -336,14 +468,20 @@ def run(
 
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     ai_future: concurrent.futures.Future[int] | None = None
+    observed_generation = run_control.generation()
+    state_reset_pending = False
     active_poses = 0
     fps_counter = 0
     fps_start = time.monotonic()
     display = config.get("display", {})
     target_size = (display.get("upscale_width", 640), display.get("upscale_height", 480))
 
-    def process_frame(frame: Any) -> int:
-        poses = _process_ai_frame(frame, estimator, config, classifiers, publisher, last_published, **classifier_options)
+    def process_frame(frame: Any, generation: int) -> int:
+        poses = _process_ai_frame(
+            frame, estimator, config, classifiers, publisher, last_published,
+            pending_transitions=pending_transitions, run_control=run_control,
+            run_generation=generation, cadence_state=cadence_state, **classifier_options,
+        )
         if streamer is not None:
             annotated_frame = draw_annotations(
                 frame, poses, config.get("seat_regions", []), target_size=target_size,
@@ -352,15 +490,56 @@ def run(
         return len(poses)
 
     try:
+        control_listener.start()
+        capture = VideoCaptureStream(source=source)
         while True:
-            frame = capture.read()
-
             if ai_future is not None and ai_future.done():
                 try:
                     active_poses = ai_future.result()
                 except Exception as err:  # pragma: no cover
                     LOGGER.error("Background AI error: %s", err)
                 ai_future = None
+
+            generation = run_control.generation()
+            if generation != observed_generation:
+                if capture is not None:
+                    capture.close()
+                    capture = None
+                if streamer is not None:
+                    streamer.clear_frames()
+                state_reset_pending = True
+                observed_generation = generation
+
+            if state_reset_pending and ai_future is None:
+                publisher.reset_liveness()
+                last_published.clear()
+                pending_transitions.clear()
+                classifiers.clear()
+                cadence_state["last_infer_started_at"] = None
+                if streamer is not None:
+                    streamer.clear_frames()
+                state_reset_pending = False
+
+            if not run_control.is_running():
+                if capture is not None:
+                    capture.close()
+                    capture = None
+                time.sleep(0.05)
+                continue
+
+            if capture is None:
+                capture = VideoCaptureStream(source=source)
+
+            frame = capture.read()
+
+            # A stop may arrive while the camera read is blocked. Do not hand
+            # that final frame to the inference worker after the command lands.
+            if (not run_control.is_running()
+                    or generation != run_control.generation()):
+                if capture is not None:
+                    capture.close()
+                    capture = None
+                continue
 
             if frame is None:
                 time.sleep(0.01)
@@ -371,7 +550,7 @@ def run(
 
             # Skip frames while the worker is busy rather than queueing old images.
             if ai_future is None:
-                ai_future = executor.submit(process_frame, frame.copy())
+                ai_future = executor.submit(process_frame, frame.copy(), generation)
 
             fps_counter += 1
             if debug:
@@ -386,14 +565,49 @@ def run(
                     fps_counter = 0
                     fps_start = now
     finally:
-        capture.close()
+        control_listener.close()
+        if capture is not None:
+            capture.close()
         executor.shutdown(wait=True, cancel_futures=True)
         publisher.close()
         if streamer is not None:
             streamer.close()
 
 
+VISION_ENV_KEYS = frozenset({
+    "CAM_STREAM_URL",
+    "VIDEO_FILE",
+    "MQTT_HOST",
+    "MQTT_PORT",
+    "MQTT_TOPIC",
+    "MQTT_HEARTBEAT_TOPIC",
+    "MQTT_CONTROL_TOPIC",
+    "MQTT_USERNAME",
+    "MQTT_PASSWORD",
+})
+
+
+def load_vision_dotenv(env_file: Path | None = None) -> None:
+    """Load only Vision-relevant keys from optional project .env without overwriting env."""
+    path = env_file or (Path(__file__).resolve().parent.parent / ".env")
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        key = name.strip()
+        if key in VISION_ENV_KEYS and key not in os.environ:
+            cleaned = value.strip().strip("\"'")
+            if cleaned:
+                os.environ[key] = cleaned
+
+
 def main() -> None:
+    load_vision_dotenv()
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.yaml"))
     parser.add_argument("--source", type=str, default=None, help="Video source (e.g. 0 for webcam, file path, or stream URL)")

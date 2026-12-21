@@ -6,7 +6,14 @@ import re
 from typing import Any
 from uuid import UUID
 
-from backend.domain.contract import LABELS, MAX_PAYLOAD_BYTES, MAX_POSTGRES_REAL, REQUIRED_FIELDS
+from backend.domain.contract import (
+    HEARTBEAT_REQUIRED_FIELDS,
+    LABELS,
+    MAX_PAYLOAD_BYTES,
+    MAX_POSTGRES_REAL,
+    OPTIONAL_FIELDS,
+    REQUIRED_FIELDS,
+)
 from backend.domain.timeutil import is_utc, parse_iso8601
 
 
@@ -17,8 +24,14 @@ def validate_event_payload(payload: Any) -> tuple[bool, str, dict[str, Any] | No
     missing = sorted(REQUIRED_FIELDS - payload.keys())
     if missing:
         return False, f"Missing required field: {missing[0]}", None
-    if payload.keys() - REQUIRED_FIELDS:
+    if payload.keys() - REQUIRED_FIELDS - OPTIONAL_FIELDS:
         return False, "Unexpected field", None
+    occupant_id = payload.get("occupant_id")
+    if occupant_id is not None and (
+        not isinstance(occupant_id, str)
+        or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", occupant_id)
+    ):
+        return False, "occupant_id must be null or a 1-32 character tracking code", None
     try:
         payload["event_id"] = str(UUID(payload["event_id"]))
     except (ValueError, TypeError, AttributeError):
@@ -58,6 +71,7 @@ def validate_event_payload(payload: Any) -> tuple[bool, str, dict[str, Any] | No
         return False, "angles.trunk must be a finite degree value or null", None
     if trunk is not None and abs(trunk) > MAX_POSTGRES_REAL:
         return False, "angles.trunk exceeds the supported database range", None
+    payload.setdefault("occupant_id", None)
     return True, "", payload
 
 
@@ -72,4 +86,46 @@ def decode_event_message(raw: bytes) -> tuple[bool, str, dict[str, Any] | None]:
     try:
         return validate_event_payload(payload)
     except (OverflowError, TypeError, ValueError, RecursionError):
+        return False, "Payload has invalid values", None
+
+
+def validate_heartbeat_payload(payload: Any) -> tuple[bool, str, dict[str, Any] | None]:
+    """Validate the latest observed seat set from the Vision processing loop."""
+    if not isinstance(payload, dict):
+        return False, "Payload must be a JSON object", None
+    if payload.keys() != HEARTBEAT_REQUIRED_FIELDS:
+        return False, "Heartbeat fields do not match the contract", None
+    source_id = payload["source_id"]
+    if source_id != "vision":
+        return False, "source_id must be vision", None
+    ts = payload["ts"]
+    if not isinstance(ts, str):
+        return False, "ts must be an ISO-8601 UTC timestamp", None
+    try:
+        parsed_ts = parse_iso8601(ts)
+    except ValueError:
+        return False, "ts must be an ISO-8601 UTC timestamp", None
+    if not is_utc(parsed_ts):
+        return False, "ts must use the UTC timezone", None
+    seat_ids = payload["active_seat_ids"]
+    if not isinstance(seat_ids, list) or len(seat_ids) > 500:
+        return False, "active_seat_ids must be a list of at most 500 seat codes", None
+    if any(not isinstance(seat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", seat_id) for seat_id in seat_ids):
+        return False, "active_seat_ids contains an invalid seat code", None
+    if len(set(seat_ids)) != len(seat_ids):
+        return False, "active_seat_ids must not contain duplicates", None
+    return True, "", payload
+
+
+def decode_heartbeat_message(raw: bytes) -> tuple[bool, str, dict[str, Any] | None]:
+    """Decode a bounded heartbeat message and validate its fields."""
+    if len(raw) > MAX_PAYLOAD_BYTES:
+        return False, "Payload exceeds maximum size", None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return False, "Payload is not valid UTF-8 JSON", None
+    try:
+        return validate_heartbeat_payload(payload)
+    except (TypeError, ValueError, RecursionError):
         return False, "Payload has invalid values", None

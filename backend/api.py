@@ -26,6 +26,11 @@ class ApiHandler(http_api.ApiHandler):
             if parsed.path == "/api/events/latest":
                 self._send(200, latest_events())
                 return
+            if parsed.path == "/api/status/vision":
+                from backend.repositories.event_repository import latest_vision_heartbeat
+                heartbeat = latest_vision_heartbeat()
+                self._send(200, heartbeat or {"source_id": "vision", "ts": None, "active_seat_ids": []})
+                return
             if parsed.path != "/api/events":
                 self._send(404, {"error": "Not found"})
                 return

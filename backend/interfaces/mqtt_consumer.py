@@ -6,7 +6,7 @@ from threading import Event, Lock, Thread
 from typing import Callable
 
 from backend.config import MqttSettings
-from backend.services.ingest_service import Outcome, ProcessResult, ingest
+from backend.services.ingest_service import Outcome, ProcessResult, ingest, ingest_heartbeat
 
 RECONNECT_DELAY = 3.0
 SUMMARY_INTERVAL = 60.0
@@ -105,9 +105,11 @@ def run(settings: MqttSettings) -> None:
 
     def on_connect(client, _userdata, _flags, reason_code, _properties=None):
         if reason_code == 0:
-            result, _mid = client.subscribe(settings.topic, qos=1)
-            if result != mqtt.MQTT_ERR_SUCCESS:
-                print(f"[mqtt] subscribe request failed: code={result}")
+            results, _mid = client.subscribe(
+                [(settings.topic, 1), (settings.heartbeat_topic, 1)]
+            )
+            if results != mqtt.MQTT_ERR_SUCCESS:
+                print(f"[mqtt] subscribe request failed: code={results}")
                 client.disconnect()
         else:
             print(f"[mqtt] connect failed: reason={reason_code}")
@@ -124,7 +126,10 @@ def run(settings: MqttSettings) -> None:
         print(f"[mqtt] disconnected: reason={reason_code}; reconnect will be attempted")
 
     def on_message(client, _userdata, message):
-        process_message(client, message, counters=counters, counter_lock=counter_lock)
+        if message.topic == settings.heartbeat_topic:
+            _process_heartbeat_message(client, message)
+        else:
+            process_message(client, message, counters=counters, counter_lock=counter_lock)
 
     client.on_connect, client.on_disconnect = on_connect, on_disconnect
     client.on_subscribe, client.on_message = on_subscribe, on_message
@@ -136,3 +141,18 @@ def run(settings: MqttSettings) -> None:
             print(f"[mqtt] broker unavailable: {type(exc).__name__}")
         print(f"[mqtt] reconnecting in {RECONNECT_DELAY:g}s")
         time.sleep(RECONNECT_DELAY)
+
+
+def _process_heartbeat_message(client, message) -> ProcessResult:
+    result = ingest_heartbeat(message.payload)
+    if result.outcome is Outcome.TEMPORARY:
+        print(f"[mqtt] heartbeat storage unavailable: {result.error_type}")
+        client.disconnect()
+        return result
+    if result.outcome is Outcome.INVALID:
+        print(f"[mqtt] rejected heartbeat: {result.reason}")
+    ack_result = client.ack(message.mid, message.qos)
+    if ack_result != 0:
+        print(f"[mqtt] heartbeat ACK failed: {ack_result}")
+        client.disconnect()
+    return result

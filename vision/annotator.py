@@ -87,30 +87,11 @@ def draw_annotations(
     dot_inner = max(1, int(round(2 * scale)))
     font_scale = max(0.4, 0.45 * scale)
 
-    # 1. Draw seat regions if configured
-    if seat_regions:
-        for region in seat_regions:
-            try:
-                seat_id = str(region.get("seat_id", ""))
-                left = int(region["left"] * sx)
-                top = int(region["top"] * sy)
-                right = int(region["right"] * sx)
-                bottom = int(region["bottom"] * sy)
-                cv2.rectangle(frame, (left, top), (right, bottom), (60, 60, 80), max(1, int(round(1 * scale))))
-                cv2.putText(
-                    frame,
-                    f"Seat {seat_id}",
-                    (left + int(4 * sx), top + int(14 * sy)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    font_scale * 0.9,
-                    (140, 150, 170),
-                    1,
-                    cv2.LINE_AA,
-                )
-            except (KeyError, TypeError, ValueError):
-                continue
-
-    # 2. Draw each detected pose
+    # 1. Draw each detected pose with a green bounding box around the person
+    # (Fixed seat_regions grid lines are intentionally omitted so the overlay
+    # highlights only detected subjects rather than background objects/clothes.)
+    box_color = (80, 220, 80)  # Green BGR bounding box around detected person
+    height, width = frame.shape[:2]
     for item in pose_results:
         raw_keypoints = item.get("keypoints", {})
         keypoints = {
@@ -123,6 +104,49 @@ def draw_annotations(
         seat_id = item.get("seat_id")
         signals = item.get("signals", {})
         color = COLOR_MAP.get(label, COLOR_MAP["unknown"])
+
+        # Draw green bounding box around the detected person (YOLO bbox or keypoint bounds fallback)
+        raw_bbox = item.get("bbox")
+        if raw_bbox is not None and len(raw_bbox) >= 4:
+            bx1 = max(0, min(width - 1, int(round(float(raw_bbox[0]) * sx))))
+            by1 = max(0, min(height - 1, int(round(float(raw_bbox[1]) * sy))))
+            bx2 = max(0, min(width - 1, int(round(float(raw_bbox[2]) * sx))))
+            by2 = max(0, min(height - 1, int(round(float(raw_bbox[3]) * sy))))
+        else:
+            valid_pts = [pt for pt in keypoints.values() if pt is not None]
+            if valid_pts:
+                pad = int(round(18 * scale))
+                bx1 = max(0, int(min(pt[0] for pt in valid_pts)) - pad)
+                by1 = max(0, int(min(pt[1] for pt in valid_pts)) - pad)
+                bx2 = min(width - 1, int(max(pt[0] for pt in valid_pts)) + pad)
+                by2 = min(height - 1, int(max(pt[1] for pt in valid_pts)) + pad)
+            else:
+                bx1 = by1 = bx2 = by2 = 0
+
+        if bx2 > bx1 and by2 > by1:
+            cv2.rectangle(frame, (bx1, by1), (bx2, by2), box_color, line_thick, cv2.LINE_AA)
+            if seat_id:
+                tag_text = f"Seat {seat_id}"
+                (tag_w, tag_h), tag_base = cv2.getTextSize(tag_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale * 0.9, 1)
+                tag_x = max(2, min(bx1, width - tag_w - 8))
+                tag_y = by1 - 6 if by1 >= tag_h + 10 else min(by1 + tag_h + 6, height - tag_base - 2)
+                cv2.rectangle(
+                    frame,
+                    (tag_x - 2, tag_y - tag_h - 4),
+                    (tag_x + tag_w + 4, tag_y + tag_base + 2),
+                    (20, 40, 20),
+                    -1,
+                )
+                cv2.putText(
+                    frame,
+                    tag_text,
+                    (tag_x + 1, tag_y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    font_scale * 0.9,
+                    box_color,
+                    1,
+                    cv2.LINE_AA,
+                )
 
         # Draw skeleton lines
         for pt1_name, pt2_name in SKELETON_PAIRS:

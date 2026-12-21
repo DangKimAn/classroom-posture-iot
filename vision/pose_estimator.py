@@ -1,10 +1,13 @@
-"""Lazy YOLOv8 Pose adapter with no identity tracking."""
+"""Lazy YOLOv8 Pose adapter with optional temporary anonymous track IDs."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import math
 from typing import Any
+
+LOGGER = logging.getLogger(__name__)
 
 try:
     from .angle import (
@@ -27,6 +30,8 @@ class Pose:
     keypoints: dict[str, tuple[float, float] | None]
     confidence: float
     keypoint_confidences: dict[str, float] | None = None
+    tracking_id: int | None = None
+    bbox: tuple[float, float, float, float] | None = None
 
 
 COCO_POINTS = {
@@ -40,18 +45,21 @@ UPPER_BODY_POINTS = COCO_POINTS | ARM_POINTS
 
 
 class PoseEstimator:
-    """Run YOLOv8 pose inference; the model is loaded only on first inference."""
+    """Run persistent YOLOv8 pose tracking; the model loads on first inference."""
 
     def __init__(
         self,
         model_name: str = "yolov8n-pose.pt",
         keypoint_confidence: float = 0.5,
         imgsz: int = 320,
+        person_confidence: float = 0.65,
     ) -> None:
         self.model_name = model_name
         self.keypoint_confidence = keypoint_confidence
         self.imgsz = imgsz
+        self.person_confidence = person_confidence
         self._model: Any | None = None
+        self._tracking_disabled = False
 
     def _load_model(self) -> Any:
         if self._model is None:
@@ -64,7 +72,21 @@ class PoseEstimator:
 
     def infer(self, frame: Any) -> list[Pose]:
         """Return anonymous poses with low-confidence points set to ``None``."""
-        results = self._load_model()(frame, imgsz=self.imgsz, iou=0.5, verbose=False)
+        model = self._load_model()
+        if not self._tracking_disabled and callable(getattr(type(model), "track", None)):
+            try:
+                results = model.track(frame, imgsz=self.imgsz, iou=0.5, persist=True, verbose=False)
+            except ImportError as error:
+                if getattr(error, "name", None) not in {"lap", "lapx"}:
+                    raise
+                LOGGER.warning(
+                    "Pose tracking dependency unavailable (%s); disabling tracking IDs for this Vision session",
+                    getattr(error, "name", "lap"),
+                )
+                self._tracking_disabled = True
+                results = model(frame, imgsz=self.imgsz, iou=0.5, verbose=False)
+        else:  # Lightweight adapters, older injected doubles, or disabled tracker fallback.
+            results = model(frame, imgsz=self.imgsz, iou=0.5, verbose=False)
         poses: list[Pose] = []
         for result in results:
             keypoints = getattr(result, "keypoints", None)
@@ -72,7 +94,31 @@ class PoseEstimator:
                 continue
             xy_rows = keypoints.xy.cpu().tolist()
             confidence_rows = keypoints.conf.cpu().tolist() if keypoints.conf is not None else []
+            boxes = getattr(result, "boxes", None)
+            raw_ids = getattr(boxes, "id", None) if boxes is not None else None
+            if isinstance(raw_ids, (list, tuple)):
+                tracking_ids = list(raw_ids)
+            elif raw_ids is not None and type(raw_ids).__module__.startswith("torch"):
+                tracking_ids = raw_ids.int().cpu().tolist()
+            else:
+                tracking_ids = []
+            raw_xyxy = getattr(boxes, "xyxy", None) if boxes is not None else None
+            if isinstance(raw_xyxy, (list, tuple)):
+                bbox_rows = list(raw_xyxy)
+            elif raw_xyxy is not None and type(raw_xyxy).__module__.startswith("torch"):
+                bbox_rows = raw_xyxy.cpu().tolist()
+            else:
+                bbox_rows = []
+            raw_box_conf = getattr(boxes, "conf", None) if boxes is not None else None
+            if isinstance(raw_box_conf, (list, tuple)):
+                box_confs = list(raw_box_conf)
+            elif raw_box_conf is not None and type(raw_box_conf).__module__.startswith("torch"):
+                box_confs = raw_box_conf.cpu().tolist()
+            else:
+                box_confs = []
             for index, row in enumerate(xy_rows):
+                if index < len(box_confs) and float(box_confs[index]) < self.person_confidence:
+                    continue
                 confidences = confidence_rows[index] if index < len(confidence_rows) else []
                 selected: dict[str, tuple[float, float] | None] = {}
                 usable_confidences: list[float] = []
@@ -84,11 +130,36 @@ class PoseEstimator:
                             usable_confidences.append(confidence)
                     else:
                         selected[point_name] = None
+                has_both_shoulders = (
+                    selected.get("left_shoulder") is not None
+                    and selected.get("right_shoulder") is not None
+                )
+                has_any_shoulder = (
+                    selected.get("left_shoulder") is not None
+                    or selected.get("right_shoulder") is not None
+                )
+                has_head = any(
+                    selected.get(name) is not None
+                    for name in ("nose", "left_eye", "right_eye", "left_ear", "right_ear")
+                )
+                if index < len(box_confs):
+                    # Reject hanging clothes / background objects that trigger a
+                    # single-side torso hallucination without any head landmarks.
+                    if not has_head and not has_both_shoulders:
+                        continue
+                    if not has_any_shoulder and len(usable_confidences) < 2:
+                        continue
+                bbox: tuple[float, float, float, float] | None = None
+                if index < len(bbox_rows) and len(bbox_rows[index]) >= 4:
+                    x1, y1, x2, y2 = bbox_rows[index][:4]
+                    bbox = (float(x1), float(y1), float(x2), float(y2))
                 poses.append(Pose(
                     selected,
                     sum(usable_confidences) / len(usable_confidences) if usable_confidences else 0.0,
                     {name: float(confidences[index]) if index < len(confidences) else 0.0
                      for index, name in UPPER_BODY_POINTS.items()},
+                    int(tracking_ids[index]) if index < len(tracking_ids) else None,
+                    bbox,
                 ))
         return poses
 
@@ -197,5 +268,5 @@ def prepare_keypoints_for_geometry(
             keypoints["left_hip"] = None
             keypoints["right_hip"] = None
 
-    return Pose(keypoints, pose.confidence, confidences)
+    return Pose(keypoints, pose.confidence, confidences, pose.tracking_id, pose.bbox)
 
