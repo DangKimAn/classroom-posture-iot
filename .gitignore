@@ -1,6 +1,7 @@
 # Environment & Secrets
 .env
 *.env
+.test-mqtt-auth/
 secrets.h
 firmware/**/secrets.h
 
@@ -10,6 +11,9 @@ __pycache__/
 *$py.class
 *.so
 .pytest_cache/
+.pytest_tmp/
+.pytest_tmp_run*/
+tests/tmp*/
 venv/
 .venv/
 env/
@@ -27,6 +31,7 @@ env/
 *.mp4
 *.avi
 *.mkv
+
 
 # OS / IDE
 .DS_Store
