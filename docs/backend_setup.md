@@ -5,9 +5,9 @@
 1. Cài và khởi động Docker Desktop.
 2. Từ thư mục gốc repo, tạo `.env` từ `.env.example`. Đặt `MQTT_USERNAME` và `MQTT_PASSWORD` riêng, đủ mạnh; đổi mọi giá trị mẫu trước khi dùng. Không commit `.env`.
 3. Chạy `docker compose up --build`.
-4. Mở dashboard tại `http://localhost:8080`.
+4. Mở dashboard tại `http://localhost:8080` (hoặc cổng `WEB_PORT` đã đặt trong `.env`).
 
-Compose khởi động Mosquitto, PostgreSQL, API, MQTT subscriber và Nginx phục vụ web. API và subscriber là hai service riêng dùng chung image backend. Dashboard được Nginx phục vụ tại `http://localhost:8080`; Nginx proxy `/api/` sang service `api`, nên cùng origin và không cần CORS. PostgreSQL và Mosquitto lưu dữ liệu trong các named volume `posture_pgdata` và `mosquitto_data`; `docker compose down` giữ các volume. Chỉ xóa volume khi chủ ý xóa dữ liệu. Các cổng host chỉ bind loopback.
+Compose khởi động Mosquitto, PostgreSQL, API, MQTT subscriber và dashboard. API và subscriber là hai service riêng dùng chung image backend. Dashboard chạy `web/app_web.py` tại `http://localhost:<WEB_PORT>` (mặc định `http://localhost:8080`) và proxy `/api/` sang service `api`, nên cùng origin và không cần CORS. `WEB_PORT` được dùng nhất quán cho cổng listen trong container và cổng host. PostgreSQL và Mosquitto lưu dữ liệu trong các named volume `posture_pgdata` và `mosquitto_data`; `docker compose down` giữ các volume. Chỉ xóa volume khi chủ ý xóa dữ liệu. Các cổng host chỉ bind loopback.
 
 Mosquitto yêu cầu xác thực trên cả MQTT (1883) và WebSocket (9001). Khi container broker khởi động, nó tạo file mật khẩu đã băm trong volume riêng từ `MQTT_USERNAME`/`MQTT_PASSWORD`; file này không nằm trong repo. Cổng 9001 vẫn bật để giữ khả năng tương thích WebSocket. Các cổng host mặc định chỉ bind loopback. Khi demo qua LAN lớp học, sửa địa chỉ bind `127.0.0.1` trong `docker-compose.yml` thành IP LAN của máy chạy Compose (cho các cổng cần dùng), chỉ cho phép mạng lớp học qua firewall, và cấp cùng credentials cho client; không mở broker ra Internet.
 
@@ -25,9 +25,22 @@ Yêu cầu Python 3.12 trở lên và Docker Desktop đang chạy.
 2. Khởi động PostgreSQL và broker: `docker compose up -d postgres mqtt-broker`.
 3. Cài thư viện runtime: `python -m pip install -r backend/requirements.txt`. Để chạy test: `python -m pip install -r backend/requirements-dev.txt`.
 4. Mở hai terminal từ repo root và chạy lần lượt `python -m backend.api`, `python -m backend.mqtt_subscriber`. Không chạy subscriber local cùng lúc với service Compose vì cả hai dùng cùng MQTT client ID.
-5. Dashboard tích hợp chạy qua Nginx/Compose: `docker compose up -d api dashboard`, rồi mở `http://localhost:8080`. Nginx chuyển `/api/` tới service `api`.
+5. Dashboard tích hợp chạy qua Compose: `docker compose up -d api dashboard`, rồi mở `http://localhost:<WEB_PORT>` (mặc định `8080`). `web/app_web.py` chuyển tiếp `/api/` tới service `api`.
 
 Kết nối Python trực tiếp dùng các biến `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`. Compose ánh xạ cùng `DB_NAME`, `DB_USER`, `DB_PASSWORD` sang cấu hình PostgreSQL và đặt host/port nội bộ cho API/subscriber. `DB_URL` có thể dùng làm DSN ghi đè; mã hóa URL username/password nếu dùng ký tự đặc biệt. Nếu `DB_PASSWORD` chứa `$`, đặt giá trị trong dấu nháy đơn trong `.env` để Compose không nội suy.
+
+## Kiểm thử trong môi trường riêng
+
+Với Python 3.12 trở lên, tạo virtual environment ngay trong worktree thay vì cài vào Python dùng chung:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install --upgrade pip
+.\.venv\Scripts\python -m pip install -r requirements-test.txt
+.\.venv\Scripts\python -m pytest -q
+```
+
+`requirements-test.txt` chỉ phục vụ unit test và kiểm thử in-process (gồm camera MJPEG giả); nó không cài YOLO/`ultralytics` hoặc PyTorch. Cài `-r vision/requirements.txt` khi cần chạy inference Vision thực. Cài thêm `-r vision_lab/requirements-train.txt` khi cần chạy `tests/test_vision_lab_train.py` hay huấn luyện Vision Lab; nếu không có `torch`, module test này được skip có chủ đích. Các test cần PostgreSQL chỉ chạy khi bạn chủ động đặt `TEST_DATABASE_URL` trỏ đến database thử nghiệm tách biệt. Không chạy test tích hợp vào database, broker, container hoặc volume đang dùng.
 
 ## Cơ sở dữ liệu
 
