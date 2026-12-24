@@ -46,6 +46,39 @@ def test_dashboard_keeps_esp32_stream_controls_without_laptop_webcam():
     assert ".camera-frame video" not in styles
 
 
+def test_dashboard_cannot_export_camera_frames():
+    markup = (ROOT / "web/index.html").read_text(encoding="utf-8")
+    script = (ROOT / "web/app.js").read_text(encoding="utf-8")
+    exported_frame_apis = ("camera-snapshot", "ClipboardItem", "canvas.toBlob", ".download =")
+
+    assert all(api not in markup + script for api in exported_frame_apis)
+
+
+def test_dashboard_server_serves_no_camera_frame_export_controls():
+    """Exercise the static dashboard through its local HTTP server."""
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+    from urllib.request import urlopen
+
+    from web.app_web import DashboardHandler
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), DashboardHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        markup = urlopen(f"{base_url}/", timeout=2).read().decode("utf-8")
+        script = urlopen(f"{base_url}/app.js", timeout=2).read().decode("utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    assert "camera-snapshot" not in markup + script
+    assert "ClipboardItem" not in markup + script
+    assert "canvas.toBlob" not in markup + script
+
+
 def test_camera_buttons_send_pipeline_control_through_same_origin_proxy():
     script = (ROOT / "web/app.js").read_text(encoding="utf-8")
     proxy = (ROOT / "web/app_web.py").read_text(encoding="utf-8")
