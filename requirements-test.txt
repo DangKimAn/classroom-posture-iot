@@ -1,0 +1,8 @@
+# Root test environment: dependency set needed by the unit/in-process tests.
+# It deliberately excludes model inference and Vision Lab training extras.
+pytest==8.3.3
+paho-mqtt==2.1.0
+psycopg[binary]==3.3.8
+opencv-python==4.10.0.84
+Pillow==10.4.0
+PyYAML==6.0.2
