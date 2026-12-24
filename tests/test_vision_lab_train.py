@@ -1,6 +1,10 @@
 import json
 from pathlib import Path
 
+import pytest
+
+pytest.importorskip("torch", reason="Vision Lab training tests require the optional torch dependency")
+
 from vision_lab.train_classifier import LABELS, keypoint_features, train
 from vision_lab.storage import init_db, save_sample
 
