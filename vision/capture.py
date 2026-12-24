@@ -16,6 +16,12 @@ import urllib.request
 
 LOGGER = logging.getLogger(__name__)
 
+HTTP_CONNECT_TIMEOUT_SECONDS = 5.0
+HTTP_READ_TIMEOUT_SECONDS = 2.0
+# Large enough for a high-quality camera frame, while preventing a malformed
+# multipart response from consuming memory without bound.
+HTTP_BUFFER_MAX_BYTES = 16 * 1024 * 1024
+
 
 class VideoCaptureStream:
     """Read a stream or file with zero-latency bufferless background capture."""
@@ -36,6 +42,7 @@ class VideoCaptureStream:
         self.threaded = self._is_http if threaded is None else threaded
         self._capture: Any | None = None
         self._http_socket: socket.socket | None = None
+        self._http_buffer = bytearray()
         self._latest_frame: Any | None = None
         self._last_frame_time: float = 0.0
         self._condition = threading.Condition()
@@ -48,6 +55,7 @@ class VideoCaptureStream:
     def _connect_http(self) -> bool:
         """Open an HTTP/HTTPS MJPEG stream via direct TCP socket."""
         self.close()
+        sock: socket.socket | None = None
         try:
             import urllib.parse
             url = str(self.source)
@@ -60,7 +68,7 @@ class VideoCaptureStream:
             if parsed.query:
                 path += "?" + parsed.query
 
-            sock = socket.create_connection((host, port), timeout=5.0)
+            sock = socket.create_connection((host, port), timeout=HTTP_CONNECT_TIMEOUT_SECONDS)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if parsed.scheme == "https":
                 import ssl
@@ -74,7 +82,9 @@ class VideoCaptureStream:
                 f"Accept: multipart/x-mixed-replace, image/jpeg, */*\r\n\r\n"
             )
             sock.sendall(req.encode("ascii"))
-            sock.settimeout(6.0)
+            # Keep the socket timeout no longer than one synchronous read.  A
+            # non-threaded caller must not wait longer than its read deadline.
+            sock.settimeout(HTTP_READ_TIMEOUT_SECONDS)
             self._http_socket = sock
             # Bound the initial wait too, in case the camera accepts TCP without sending frames.
             self._last_frame_time = time.time()
@@ -86,7 +96,12 @@ class VideoCaptureStream:
             return True
         except Exception as exc:
             LOGGER.warning("Unable to connect to HTTP video stream (%s): %s", self.source, exc)
-            self.close()
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            self._mark_http_disconnected()
             return False
 
     def _worker_http(self) -> None:
@@ -106,19 +121,11 @@ class VideoCaptureStream:
                 if not chunk:
                     LOGGER.debug("HTTP stream socket closed by peer")
                     break
-                buf += chunk
+                self._append_http_chunk(buf, chunk)
                 while True:
-                    a = buf.find(b"\xff\xd8")
-                    if a == -1:
-                        buf = buf[-1:]
+                    jpg_bytes = self._pop_jpeg(buf)
+                    if jpg_bytes is None:
                         break
-                    if a > 0:
-                        buf = buf[a:]
-                    b = buf.find(b"\xff\xd9")
-                    if b == -1:
-                        break
-                    jpg_bytes = buf[: b + 2]
-                    buf = buf[b + 2 :]
                     frame = cv2.imdecode(
                         np.frombuffer(jpg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR
                     )
@@ -148,8 +155,115 @@ class VideoCaptureStream:
                 LOGGER.debug("HTTP stream socket error: %s", exc)
                 break
 
+        # A worker can outlive a timed close while it unwinds from recv().  Only
+        # release state when this is still the active connection, so it cannot
+        # close or mark a newer reconnect as failed.
+        was_current = self._close_http_socket(expected=sock)
+        if was_current:
+            with self._condition:
+                self._running = False
+                self._condition.notify_all()
+        else:
+            with self._condition:
+                self._condition.notify_all()
+
+    @staticmethod
+    def _pop_jpeg(buffer: bytearray) -> bytes | None:
+        """Remove and return one complete JPEG from an MJPEG byte buffer."""
+        start = buffer.find(b"\xff\xd8")
+        if start == -1:
+            if len(buffer) > 1:
+                del buffer[:-1]
+            return None
+        if start:
+            del buffer[:start]
+        end = buffer.find(b"\xff\xd9", 2)
+        if end == -1:
+            return None
+        jpeg = bytes(buffer[: end + 2])
+        del buffer[: end + 2]
+        return jpeg
+
+    @staticmethod
+    def _append_http_chunk(buffer: bytearray, chunk: bytes) -> None:
+        """Append stream data while bounding incomplete MJPEG data in memory."""
+        buffer.extend(chunk)
+        if len(buffer) > HTTP_BUFFER_MAX_BYTES:
+            LOGGER.warning(
+                "Discarding oversized incomplete HTTP MJPEG buffer (%d bytes)", len(buffer)
+            )
+            del buffer[:-HTTP_BUFFER_MAX_BYTES]
+
+    def _close_http_socket(self, expected: socket.socket | None = None) -> bool:
+        """Close the HTTP socket without joining a possible worker thread."""
         with self._condition:
-            self._condition.notify_all()
+            if expected is not None and self._http_socket is not expected:
+                return False
+            sock = self._http_socket
+            self._http_socket = None
+        if sock is None:
+            return False
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+        return True
+
+    def _mark_http_disconnected(self) -> None:
+        """Release a failed synchronous HTTP connection so the next read reconnects."""
+        self._running = False
+        self._close_http_socket()
+        self._http_buffer.clear()
+
+    def _read_http_frame(self, timeout_seconds: float = HTTP_READ_TIMEOUT_SECONDS) -> Any | None:
+        """Read one frame synchronously from the already connected HTTP socket."""
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            LOGGER.error("cv2 and numpy required for decoding HTTP MJPEG stream")
+            return None
+
+        sock = self._http_socket
+        if sock is None:
+            return None
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            jpg_bytes = self._pop_jpeg(self._http_buffer)
+            if jpg_bytes is not None:
+                frame = cv2.imdecode(np.frombuffer(jpg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+                if frame is not None:
+                    self._last_frame_time = time.time()
+                    return frame
+                continue
+            try:
+                # A peer sending a byte just before its previous timeout must
+                # not extend this call indefinitely.  Recalculate the socket
+                # timeout from the absolute deadline before every recv().
+                sock.settimeout(remaining)
+                chunk = sock.recv(8192)
+            except (socket.timeout, TimeoutError):
+                LOGGER.debug("HTTP stream read timed out")
+                self._mark_http_disconnected()
+                return None
+            except OSError as exc:
+                if self._running:
+                    LOGGER.debug("HTTP stream socket error: %s", exc)
+                self._mark_http_disconnected()
+                return None
+            if not chunk:
+                LOGGER.debug("HTTP stream socket closed by peer")
+                self._mark_http_disconnected()
+                return None
+            self._append_http_chunk(self._http_buffer, chunk)
+        return None
 
     def _connect_cv(self) -> bool:
         """Open a video capture device or local file via OpenCV."""
@@ -187,54 +301,39 @@ class VideoCaptureStream:
 
             if self.threaded:
                 with self._condition:
-                    # If worker thread died or disconnected, reconnect immediately
-                    if self._thread is None or not self._thread.is_alive():
-                        LOGGER.warning("Video stream worker disconnected; reconnecting")
-                        self.close()
-                        if self._connect_http():
-                            time.sleep(0.05)
-                        return None
+                    worker_disconnected = self._thread is None or not self._thread.is_alive()
 
+                # Do not join a worker while holding its condition lock: an
+                # in-flight worker may need that lock to publish its final frame.
+                if worker_disconnected:
+                    LOGGER.warning("Video stream worker disconnected; reconnecting")
+                    self.close()
+                    if self._connect_http():
+                        time.sleep(0.05)
+                    return None
+
+                with self._condition:
                     # If background worker hasn't produced a fresh frame yet, wait up to 1.5s
                     if self._latest_frame is None or self._frame_id == self._last_read_id:
                         self._condition.wait(timeout=1.5)
 
                     now = time.time()
                     last_time = self._last_frame_time
-                    # If worker hasn't received any frame for > 15.0s, reconnect
-                    if last_time > 0 and (now - last_time > 15.0):
-                        LOGGER.warning("Video stream stale for >15s; reconnecting")
-                        self.close()
-                        if self._connect_http():
-                            time.sleep(0.05)
-                        return None
-
-                    if self._latest_frame is not None and self._frame_id != self._last_read_id:
+                    stream_stale = last_time > 0 and (now - last_time > 15.0)
+                    if not stream_stale and self._latest_frame is not None and self._frame_id != self._last_read_id:
                         self._last_read_id = self._frame_id
                         return self._latest_frame
 
+                if stream_stale:
+                    LOGGER.warning("Video stream stale for >15s; reconnecting")
+                    self.close()
+                    if self._connect_http():
+                        time.sleep(0.05)
+                    return None
+
                 return None
 
-            # Non-threaded HTTP fallback
-            if self._http_response is None:
-                return None
-            try:
-                import cv2
-                import numpy as np
-                stream_bytes = b""
-                start_read = time.time()
-                while time.time() - start_read < 2.0:
-                    chunk = self._http_response.read(4096)
-                    if chunk:
-                        stream_bytes += chunk
-                        a = stream_bytes.find(b"\xff\xd8")
-                        b = stream_bytes.find(b"\xff\xd9")
-                        if a != -1 and b != -1 and b > a:
-                            jpg_bytes = stream_bytes[a : b + 2]
-                            return cv2.imdecode(np.frombuffer(jpg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
-            except Exception:
-                pass
-            return None
+            return self._read_http_frame()
 
         # Non-HTTP (local files, webcams, mock devices) via OpenCV:
         if self._capture is None and not self._connect_cv():
@@ -257,16 +356,8 @@ class VideoCaptureStream:
         self._running = False
         with self._condition:
             self._condition.notify_all()
-        if self._http_socket is not None:
-            try:
-                self._http_socket.shutdown(socket.SHUT_RDWR)
-            except Exception:
-                pass
-            try:
-                self._http_socket.close()
-            except Exception:
-                pass
-            self._http_socket = None
+        self._close_http_socket()
+        self._http_buffer.clear()
         if self._thread is not None:
             self._thread.join(timeout=0.5)
             self._thread = None
