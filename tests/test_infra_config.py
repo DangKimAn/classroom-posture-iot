@@ -23,3 +23,9 @@ def test_database_values_share_single_compose_source():
     assert "POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}" in compose
     assert "DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}" in compose
     assert "DB_URL: postgresql://" not in compose
+
+
+def test_dashboard_port_uses_the_same_web_port_inside_and_outside_compose():
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert '"127.0.0.1:${WEB_PORT:-8080}:${WEB_PORT:-8080}"' in compose
+    assert "WEB_PORT: ${WEB_PORT:-8080}" in compose
