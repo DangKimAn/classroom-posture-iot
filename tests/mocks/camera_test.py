@@ -13,9 +13,24 @@ import json
 import urllib.request
 import threading
 
+import cv2
+import numpy as np
+
 # Import mock server components from the same directory
 sys.path.insert(0, os.path.dirname(__file__))
+import camera_mock
 from camera_mock import ThreadedHTTPServer, MockCameraHTTPHandler, MockCameraFrameGenerator
+
+
+def test_mock_camera_fallback_jpeg_decodes_without_pillow(monkeypatch):
+    """The CI fallback must remain a real JPEG when Pillow is unavailable."""
+    monkeypatch.setattr(camera_mock, "HAS_PIL", False)
+
+    jpeg_bytes = MockCameraFrameGenerator().get_frame()
+    decoded = cv2.imdecode(np.frombuffer(jpeg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+
+    assert decoded is not None
+    assert decoded.shape == (12, 16, 3)
 
 
 def test_mock_camera_server():
